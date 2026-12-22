@@ -2,7 +2,7 @@
 //!
 //! cargo run --example redact -- input.pdf output.pdf "123-45-6789" "Jane Doe"
 
-use pdf_forge::{PdfDocument, RedactionOptions, SearchOptions};
+use rustpdf::{PdfDocument, RedactionOptions, SearchOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Errors produced by `pdf-forge`.
+/// Errors produced by `rustpdf`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {

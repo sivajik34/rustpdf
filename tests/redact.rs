@@ -1,7 +1,7 @@
 mod common;
 
 use common::{all_decoded_bytes, contains, open, reload, sample_form_pdf};
-use pdf_forge::{Rect, Redaction, RedactionOptions, SearchOptions};
+use rustpdf::{Rect, Redaction, RedactionOptions, SearchOptions};
 
 #[test]
 fn extracts_text_with_layout() {

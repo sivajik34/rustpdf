@@ -3,7 +3,7 @@
 //! cargo run --example merge -- output.pdf a.pdf b.pdf c.pdf
 //! cargo run --example merge -- output.pdf input.pdf --pages 2-4
 
-use pdf_forge::PdfDocument;
+use rustpdf::PdfDocument;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();

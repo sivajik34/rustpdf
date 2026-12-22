@@ -1,8 +1,8 @@
-# pdf-forge
+# rustpdf
 
 **Fill forms, flatten them, redact for real, merge/split pages, and apply PAdES digital signatures to existing PDFs, all in pure Rust.**
 
-Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.io/crates/lopdf)) and good PDF *generators* (`typst`, `printpdf`). The everyday business tasks that *modify* PDFs still push teams to call out to Python, Go or C++ tools (qpdf, pdfium, iText). These include filling in a tax form, removing personal data before sharing, merging a contract pack, and signing it. `pdf-forge` handles those tasks with an ergonomic API on top of `lopdf`.
+Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.io/crates/lopdf)) and good PDF *generators* (`typst`, `printpdf`). The everyday business tasks that *modify* PDFs still push teams to call out to Python, Go or C++ tools (qpdf, pdfium, iText). These include filling in a tax form, removing personal data before sharing, merging a contract pack, and signing it. `rustpdf` handles those tasks with an ergonomic API on top of `lopdf`.
 
 - 🦀 Pure Rust, `#![forbid(unsafe_code)]`, no C libraries, no subprocesses
 - 📝 **AcroForms**: list fields, fill text, checkboxes, radio groups, combo and list boxes, with appearance streams generated so values render in every viewer
@@ -15,14 +15,14 @@ Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.
 
 ```toml
 [dependencies]
-pdf-forge = "0.1"
+rustpdf = "0.1"
 ```
 
 ## Quick tour
 
 ```rust
-use pdf_forge::{FieldValue, PdfDocument, RedactionOptions, SearchOptions};
-use pdf_forge::sign::{RsaSigner, SignOptions};
+use rustpdf::{FieldValue, PdfDocument, RedactionOptions, SearchOptions};
+use rustpdf::sign::{RsaSigner, SignOptions};
 
 let mut doc = PdfDocument::open("application.pdf")?;
 
@@ -76,7 +76,7 @@ Filling a field removes XFA data, if present, so XFA-aware viewers don't show st
 ## Redaction
 
 ```rust
-use pdf_forge::{Rect, Redaction, RedactionOptions};
+use rustpdf::{Rect, Redaction, RedactionOptions};
 
 // by area (PDF user space: points, origin bottom-left)
 doc.redact(&[Redaction::new(1, Rect::from_xywh(72.0, 690.0, 200.0, 16.0))], &RedactionOptions::default())?;
@@ -116,8 +116,8 @@ Merging carries form fields along. Top-level fields whose names collide are rena
 ## Signatures
 
 ```rust
-use pdf_forge::Rect;
-use pdf_forge::sign::{CertificationLevel, SignOptions, SignatureAppearance, sign_pdf, verify_signatures};
+use rustpdf::Rect;
+use rustpdf::sign::{CertificationLevel, SignOptions, SignatureAppearance, sign_pdf, verify_signatures};
 
 let signed = sign_pdf(&pdf_bytes, &signer, &SignOptions {
     reason: Some("Contract approval".into()),
@@ -134,7 +134,7 @@ for sig in verify_signatures(&signed)? {
 
 - **Signature format**: signatures are appended as an incremental update, so existing signatures stay valid and documents can be counter-signed. The CMS is detached (`ETSI.CAdES.detached`), with SHA-256 and the `signing-certificate-v2` attribute, following the PAdES baseline structure.
 - **Bring your own key**: implement the `Signer` trait to use an HSM, a cloud KMS (AWS KMS, Azure Key Vault, GCP KMS) or a smart card. The built-in `RsaSigner` (feature `rsa-signer`, on by default) loads PKCS#8/PKCS#1 PEM or DER keys.
-- **Timestamps (B-T)**: pass any `TimestampAuthority`, including a closure. The crate builds the RFC 3161 request and parses the response, and you send the HTTP request with your own client. `pdf-forge` has no network dependency.
+- **Timestamps (B-T)**: pass any `TimestampAuthority`, including a closure. The crate builds the RFC 3161 request and parses the response, and you send the HTTP request with your own client. `rustpdf` has no network dependency.
 - **Verification scope**: `verify_signatures` checks **integrity**: the byte range digest, the CMS signature against the embedded certificate, and whether the signature covers the whole file. It does **not** decide **trust**: certificate chains, revocation and trust lists are out of scope. Use a dedicated validator (e.g. the EU DSS) for that.
 
 > Note: whether a signature meets a legal or regulatory standard (eIDAS, ESIGN, ...) depends on your certificates, processes and jurisdiction, not only on the file format. Check with qualified specialists before relying on it for compliance.
@@ -158,7 +158,7 @@ The key and certificate in `tests/fixtures` are **for tests only**. They are pub
 
 ## Limitations and roadmap
 
-`pdf-forge` is young. Known gaps:
+`rustpdf` is young. Known gaps:
 
 - **Fonts**: font metrics are approximate for non-embedded standard fonts other than Helvetica/Courier, which affects redaction box precision for Times or Symbol text. Simple-font `/Differences` glyph names are mapped for common Latin glyphs only.
 - **CID fonts**: CID-keyed fonts are assumed to use 2-byte codes (true for `Identity-H` and most CJK CMaps), and text search needs a `ToUnicode` map.

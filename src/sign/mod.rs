@@ -5,7 +5,7 @@
 //!
 //! ```no_run
 //! # #[cfg(feature = "rsa-signer")] {
-//! use pdf_forge::sign::{RsaSigner, SignOptions, sign_pdf};
+//! use rustpdf::sign::{RsaSigner, SignOptions, sign_pdf};
 //!
 //! let signer = RsaSigner::from_pem(
 //!     &std::fs::read_to_string("key.pem")?,
@@ -78,7 +78,7 @@ pub trait Signer {
 /// This crate has no HTTP dependency; any closure works:
 ///
 /// ```ignore
-/// let tsa = |req: &[u8]| -> pdf_forge::Result<Vec<u8>> {
+/// let tsa = |req: &[u8]| -> rustpdf::Result<Vec<u8>> {
 ///     Ok(ureq::post("https://freetsa.org/tsr")
 ///         .header("Content-Type", "application/timestamp-query")
 ///         .send(req)?.body_mut().read_to_vec()?)

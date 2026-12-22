@@ -5,8 +5,8 @@
 //! For a quick try, use the test-only credentials:
 //! cargo run --example sign -- in.pdf out.pdf tests/fixtures/test-key.pem tests/fixtures/test-cert.pem
 
-use pdf_forge::Rect;
-use pdf_forge::sign::{RsaSigner, SignOptions, SignatureAppearance, sign_pdf, verify_signatures};
+use rustpdf::Rect;
+use rustpdf::sign::{RsaSigner, SignOptions, SignatureAppearance, sign_pdf, verify_signatures};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();

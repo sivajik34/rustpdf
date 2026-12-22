@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use lopdf::{Document, Object, Stream, StringFormat, dictionary};
-use pdf_forge::PdfDocument;
+use rustpdf::PdfDocument;
 
 fn s(text: &str) -> Object {
     Object::String(text.as_bytes().to_vec(), StringFormat::Literal)

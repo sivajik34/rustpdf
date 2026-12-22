@@ -554,16 +554,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdf-forge"
-version = "0.1.0"
-dependencies = [
- "lopdf",
- "rsa",
- "sha2",
- "thiserror",
-]
-
-[[package]]
 name = "pem-rfc7468"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -673,6 +663,16 @@ dependencies = [
  "signature",
  "spki",
  "zeroize",
+]
+
+[[package]]
+name = "rustpdf"
+version = "0.1.0"
+dependencies = [
+ "lopdf",
+ "rsa",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]

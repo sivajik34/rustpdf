@@ -5,10 +5,10 @@ mod common;
 use std::process::Command;
 
 use common::{open, sample_form_pdf};
-use pdf_forge::sign::{
+use rustpdf::sign::{
     CertificationLevel, RsaSigner, SignOptions, SignatureAppearance, sign_pdf, verify_signatures,
 };
-use pdf_forge::{FieldKind, Rect};
+use rustpdf::{FieldKind, Rect};
 
 fn signer() -> RsaSigner {
     RsaSigner::from_pem(
@@ -158,7 +158,7 @@ fn reserved_size_too_small_is_reported() {
 fn timestamp_authority_is_called_with_a_valid_request() {
     use std::cell::RefCell;
     let seen = RefCell::new(Vec::new());
-    let tsa = |req: &[u8]| -> pdf_forge::Result<Vec<u8>> {
+    let tsa = |req: &[u8]| -> rustpdf::Result<Vec<u8>> {
         seen.borrow_mut().push(req.to_vec());
         // A rejection response: PKIStatusInfo { status 2 (rejection) }.
         Ok(vec![0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])
@@ -216,7 +216,7 @@ fn openssl_accepts_signature() {
         }
         n => 2 + n as usize,
     };
-    let dir = std::env::temp_dir().join(format!("pdf-forge-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rustpdf-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sig_path = dir.join("sig.der");
     let data_path = dir.join("data.bin");

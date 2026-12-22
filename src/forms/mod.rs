@@ -1,7 +1,7 @@
 //! AcroForm inspection and filling.
 //!
 //! ```no_run
-//! use pdf_forge::{FieldValue, PdfDocument};
+//! use rustpdf::{FieldValue, PdfDocument};
 //!
 //! let mut doc = PdfDocument::open("w9.pdf")?;
 //! for field in doc.fields()? {
@@ -12,7 +12,7 @@
 //!     ("agree", true.into()),
 //! ])?;
 //! doc.save("w9-filled.pdf")?;
-//! # Ok::<(), pdf_forge::Error>(())
+//! # Ok::<(), rustpdf::Error>(())
 //! ```
 
 mod appearance;

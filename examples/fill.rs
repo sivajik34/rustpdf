@@ -2,7 +2,7 @@
 //!
 //! cargo run --example fill -- input.pdf output.pdf name="Jane Doe" agree=true country=GB [--flatten]
 
-use pdf_forge::{FieldKind, FieldValue, PdfDocument};
+use rustpdf::{FieldKind, FieldValue, PdfDocument};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();

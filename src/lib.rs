@@ -1,4 +1,4 @@
-//! # pdf-forge
+//! # rustpdf
 //!
 //! High-level, pure-Rust editing of existing PDFs for everyday business tasks:
 //!
@@ -12,14 +12,14 @@
 //! | PAdES signatures | [`sign::sign_pdf`], [`sign::verify_signatures`] |
 //!
 //! ```no_run
-//! use pdf_forge::{FieldValue, PdfDocument, RedactionOptions, SearchOptions};
+//! use rustpdf::{FieldValue, PdfDocument, RedactionOptions, SearchOptions};
 //!
 //! let mut doc = PdfDocument::open("application.pdf")?;
 //! doc.fill_form([("applicant.name", FieldValue::from("Jane Doe")), ("consent", true.into())])?;
 //! doc.flatten_form()?;
 //! doc.redact_text("123-45-6789", &SearchOptions::default(), &RedactionOptions::default())?;
 //! doc.save("application-final.pdf")?;
-//! # Ok::<(), pdf_forge::Error>(())
+//! # Ok::<(), rustpdf::Error>(())
 //! ```
 //!
 //! Built on [`lopdf`]; the underlying document is always available via

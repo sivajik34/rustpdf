@@ -1,7 +1,7 @@
 mod common;
 
 use common::{numbered_pages_pdf, open, reload, sample_form_pdf};
-use pdf_forge::{Error, PdfDocument};
+use rustpdf::{Error, PdfDocument};
 
 fn page_labels(doc: &PdfDocument) -> Vec<String> {
     (1..=doc.page_count())

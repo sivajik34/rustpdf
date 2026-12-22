@@ -1,7 +1,7 @@
 mod common;
 
 use common::{contains, open, reload, sample_form_pdf};
-use pdf_forge::{Error, FieldKind, FieldValue};
+use rustpdf::{Error, FieldKind, FieldValue};
 
 #[test]
 fn lists_all_fields_with_kinds_and_options() {

@@ -1,9 +1,11 @@
 [package]
-name = "pdf-forge"
+name = "rustpdf"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "High-level, pure-Rust PDF form filling, flattening, true redaction, merging/splitting and PAdES digital signatures."
+repository = "https://github.com/sivajik34/rustpdf"
+documentation = "https://docs.rs/rustpdf"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["pdf", "acroform", "redaction", "pades", "signature"]

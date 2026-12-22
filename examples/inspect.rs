@@ -2,8 +2,8 @@
 //!
 //! cargo run --example inspect -- input.pdf
 
-use pdf_forge::PdfDocument;
-use pdf_forge::sign::verify_signatures;
+use rustpdf::PdfDocument;
+use rustpdf::sign::verify_signatures;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()
