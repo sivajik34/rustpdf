@@ -1,0 +1,27 @@
+[package]
+name = "pdf-forge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "High-level, pure-Rust PDF form filling, flattening, true redaction, merging/splitting and PAdES digital signatures."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["pdf", "acroform", "redaction", "pades", "signature"]
+categories = ["encoding", "text-processing", "cryptography"]
+
+[features]
+default = ["rsa-signer"]
+## Built-in RSA (PKCS#1 v1.5 / SHA-256) signer that loads PEM/DER keys and certificates.
+rsa-signer = ["dep:rsa"]
+
+[dependencies]
+lopdf = "0.48"
+sha2 = "0.11"
+thiserror = "2"
+rsa = { version = "0.10", optional = true, features = ["pkcs1v15"] }
+
+[dev-dependencies]
+
+[[example]]
+name = "sign"
+required-features = ["rsa-signer"]

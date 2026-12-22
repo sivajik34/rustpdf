@@ -1,0 +1,136 @@
+use std::path::Path;
+
+use lopdf::{Document, Object, ObjectId};
+
+use crate::error::{Error, Result};
+use crate::geometry::Rect;
+use crate::objects::{catalog_id, page_media_box};
+
+/// An editable PDF document.
+///
+/// `PdfDocument` wraps a [`lopdf::Document`] and adds high-level operations:
+/// form filling ([`crate::forms`]), flattening, redaction, page manipulation
+/// and signing. The underlying `lopdf` document is always reachable through
+/// [`PdfDocument::as_lopdf`] / [`PdfDocument::as_lopdf_mut`] for anything this
+/// crate does not cover.
+#[derive(Debug, Clone)]
+pub struct PdfDocument {
+    pub(crate) doc: Document,
+}
+
+impl PdfDocument {
+    /// Open a PDF file.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::from_lopdf(Document::load(path)?)
+    }
+
+    /// Open a password-protected PDF file and decrypt it.
+    pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> Result<Self> {
+        Self::from_lopdf(Document::load_with_options(
+            path,
+            lopdf::LoadOptions::with_password(password),
+        )?)
+    }
+
+    /// Parse a PDF from memory.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_lopdf(Document::load_mem(bytes)?)
+    }
+
+    /// Parse a password-protected PDF from memory and decrypt it.
+    pub fn from_bytes_with_password(bytes: &[u8], password: &str) -> Result<Self> {
+        Self::from_lopdf(Document::load_mem_with_options(
+            bytes,
+            lopdf::LoadOptions::with_password(password),
+        )?)
+    }
+
+    /// Wrap an existing `lopdf` document.
+    pub fn from_lopdf(doc: Document) -> Result<Self> {
+        if doc.is_encrypted() {
+            return Err(Error::Encrypted);
+        }
+        Ok(PdfDocument { doc })
+    }
+
+    /// Borrow the underlying `lopdf` document.
+    pub fn as_lopdf(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Mutably borrow the underlying `lopdf` document.
+    pub fn as_lopdf_mut(&mut self) -> &mut Document {
+        &mut self.doc
+    }
+
+    /// Unwrap into the underlying `lopdf` document.
+    pub fn into_lopdf(self) -> Document {
+        self.doc
+    }
+
+    /// Number of pages.
+    pub fn page_count(&self) -> u32 {
+        self.doc.get_pages().len() as u32
+    }
+
+    /// The MediaBox of a page (1-based), in PDF user space.
+    pub fn page_box(&self, page: u32) -> Result<Rect> {
+        Ok(page_media_box(&self.doc, self.page_id(page)?))
+    }
+
+    /// Write the document to a file. The whole file is rewritten, so data from
+    /// earlier incremental revisions (e.g. pre-redaction content) is not kept.
+    pub fn save(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        let bytes = self.to_bytes()?;
+        std::fs::write(path, bytes)?;
+        Ok(())
+    }
+
+    /// Serialize the document to bytes (full rewrite).
+    pub fn to_bytes(&mut self) -> Result<Vec<u8>> {
+        if self.doc.version.as_str() < "1.5" {
+            // Object streams/xref streams and ETSI sub-filters need 1.5+/1.7.
+            self.doc.version = "1.7".to_string();
+        }
+        let mut out = Vec::new();
+        self.doc.save_to(&mut out)?;
+        Ok(out)
+    }
+
+    /// Remove the document information dictionary and XMP metadata stream.
+    ///
+    /// Useful after redaction, because titles, subjects and keywords may
+    /// repeat the information you removed from the pages.
+    pub fn remove_metadata(&mut self) -> Result<()> {
+        self.doc.trailer.remove(b"Info");
+        let cat = catalog_id(&self.doc)?;
+        self.doc.get_dictionary_mut(cat)?.remove(b"Metadata");
+        self.doc.prune_objects();
+        Ok(())
+    }
+
+    pub(crate) fn page_id(&self, page: u32) -> Result<ObjectId> {
+        let pages = self.doc.get_pages();
+        pages.get(&page).copied().ok_or(Error::PageOutOfRange {
+            page,
+            count: pages.len() as u32,
+        })
+    }
+
+    pub(crate) fn page_ids(&self) -> Vec<ObjectId> {
+        self.doc.get_pages().into_values().collect()
+    }
+
+    pub(crate) fn annotation_ids(&self, page_id: ObjectId) -> Vec<ObjectId> {
+        let Ok(page) = self.doc.get_dictionary(page_id) else {
+            return Vec::new();
+        };
+        let Ok(annots) = page.get(b"Annots") else {
+            return Vec::new();
+        };
+        match crate::objects::resolve(&self.doc, annots) {
+            Object::Array(a) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
