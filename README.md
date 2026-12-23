@@ -1,6 +1,6 @@
 # rustpdf
 
-**Fill forms, flatten them, redact for real, merge/split pages, and apply PAdES digital signatures to existing PDFs, all in pure Rust.**
+**Fill forms, flatten them, redact for real, merge/split and stamp pages, encrypt, and apply PAdES digital signatures to existing PDFs, all in pure Rust.**
 
 Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.io/crates/lopdf)) and good PDF *generators* (`typst`, `printpdf`). The everyday business tasks that *modify* PDFs still push teams to call out to Python, Go or C++ tools (qpdf, pdfium, iText). These include filling in a tax form, removing personal data before sharing, merging a contract pack, and signing it. `rustpdf` handles those tasks with an ergonomic API on top of `lopdf`.
 
@@ -10,12 +10,15 @@ Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.
 - ⬛ **True redaction**: glyphs, images and annotations are *removed* from the file, not just covered
 - 🔎 **Text search and extraction** with glyph-level positions
 - 📚 **Merge, split, extract, reorder, delete, rotate** pages, with form fields carried along
+- 🔖 **Bookmarks and metadata**: read, replace, and keep bookmarks when merging and splitting
+- 💧 **Stamps**: watermarks, headers, footers and page numbers
+- 🔒 **Encryption**: password-protect output with AES-256 and set permissions
 - ✍️ **PAdES signatures** (`ETSI.CAdES.detached`): baseline B-B, B-T with your timestamp authority, visible or invisible, certification (DocMDP), multiple signatures via incremental updates
 - ✅ **Signature integrity checks**, cross-tested against OpenSSL's CMS implementation
 
 ```toml
 [dependencies]
-rustpdf = "0.1"
+rustpdf = "0.2"
 ```
 
 ## Quick tour
@@ -84,19 +87,19 @@ doc.redact(&[Redaction::new(1, Rect::from_xywh(72.0, 690.0, 200.0, 16.0))], &Red
 // by text, or review matches first
 let matches = doc.find_text("Jane Doe", &SearchOptions::default().case_insensitive())?;
 let report = doc.redact_matches(&matches, &RedactionOptions { fill: Some([0.0, 0.0, 0.0]), ..Default::default() })?;
-println!("{report:?}"); // glyphs_removed, images_removed, annotations_removed, fields_removed
+println!("{report:?}"); // glyphs_removed, images_removed, images_redacted, annotations_removed, fields_removed
 ```
 
 What redaction does:
 
 - **Text**: each glyph whose box falls inside an area is deleted from its `Tj`/`TJ`/`'`/`"` operator. The surviving glyphs keep their exact positions, so layout does not shift.
 - **Form XObjects**: their text is redacted recursively, on a private copy, so other pages sharing the XObject are not touched.
-- **Images**: image XObjects and inline images that intersect an area are removed whole. Pixel-level partial redaction is on the roadmap.
+- **Images**: the pixels inside an area are blanked, in the image and in its masks. This works for uncompressed, Flate, LZW and run-length images. Images in other formats (JPEG, JPEG 2000, CCITT, JBIG2) and inline images are removed whole. Set `remove_whole_images: true` to always remove the whole image.
 - **Annotations**: annotations that overlap an area are removed. That includes form widgets, together with their field values and popups.
 - **Leftover objects**: replaced objects are pruned, and saving always rewrites the whole file. Earlier incremental revisions holding the original content are not carried over.
 - **Cover box**: an opaque box (configurable, or none) is painted over each area.
 
-Call `remove_metadata()` as well if titles or keywords could repeat redacted text. Bookmarks, embedded files and vector paths are not modified, so review those for sensitive content separately.
+Call `remove_metadata()` as well if titles or keywords could repeat redacted text. Bookmarks (see `bookmarks()` and `set_bookmarks()`), embedded files and vector paths are not modified, so review those for sensitive content separately.
 
 ## Pages
 
@@ -111,7 +114,37 @@ doc.reorder_pages(&[3, 1, 2, 4])?;
 doc.rotate_pages(&[1], 90)?;
 ```
 
-Merging carries form fields along. Top-level fields whose names collide are renamed (`name` → `name_2`) so they keep independent values. Removing a page also removes the fields whose widgets were on it, and links to removed pages become null. Outlines of appended documents are not copied.
+Merging carries form fields along. Top-level fields whose names collide are renamed (`name` → `name_2`) so they keep independent values. Bookmarks of appended documents are added after the existing ones. Removing a page also removes its bookmarks and the fields whose widgets were on it, and links to removed pages become null.
+
+## Stamps, bookmarks and metadata
+
+```rust
+use rustpdf::{Bookmark, Metadata, StampPosition, TextStamp};
+
+doc.stamp_all_pages(&TextStamp::watermark("DRAFT"))?;
+doc.stamp_all_pages(&TextStamp::new("Page {page} of {pages}", StampPosition::BottomCenter))?;
+
+let mut bookmarks = doc.bookmarks();
+bookmarks.push(Bookmark::new("Appendix", 7).child(Bookmark::new("Price list", 8)));
+doc.set_bookmarks(&bookmarks)?;
+
+doc.set_metadata(&Metadata { title: Some("Contract pack".into()), ..doc.metadata() })?;
+```
+
+Stamps are placed relative to the page as displayed, so they also land correctly on rotated and cropped pages. They use Helvetica and accept Western European (WinAnsi) characters only; other text is rejected with an error.
+
+## Encryption
+
+```rust
+use rustpdf::{EncryptOptions, Permissions};
+
+doc.save_encrypted("protected.pdf", &EncryptOptions::new(user_password)
+    .owner_password(owner_password)
+    .permissions(Permissions::PRINTABLE))?;
+let doc = PdfDocument::open_with_password("protected.pdf", user_password)?;
+```
+
+Files are encrypted with AES-256 (PDF 2.0, security handler revision 6). Permissions are a request that viewers follow voluntarily: anyone who can open the file can technically get around them. Encrypted files cannot be signed yet.
 
 ## Signatures
 
@@ -147,6 +180,8 @@ cargo run --example inspect -- form.pdf
 cargo run --example fill    -- form.pdf out.pdf name="Jane Doe" agree=true --flatten
 cargo run --example redact  -- in.pdf out.pdf "123-45-6789"
 cargo run --example merge   -- out.pdf a.pdf b.pdf
+cargo run --example stamp   -- in.pdf out.pdf "DRAFT"
+PDF_PASSWORD=... cargo run --example encrypt -- in.pdf out.pdf
 cargo run --example sign    -- in.pdf out.pdf tests/fixtures/test-key.pem tests/fixtures/test-cert.pem
 ```
 
@@ -162,10 +197,10 @@ The key and certificate in `tests/fixtures` are **for tests only**. They are pub
 
 - **Fonts**: font metrics are approximate for non-embedded standard fonts other than Helvetica/Courier, which affects redaction box precision for Times or Symbol text. Simple-font `/Differences` glyph names are mapped for common Latin glyphs only.
 - **CID fonts**: CID-keyed fonts are assumed to use 2-byte codes (true for `Identity-H` and most CJK CMaps), and text search needs a `ToUnicode` map.
-- **Encryption**: encrypted documents must be opened with a password (`open_with_password`). Encrypting output is not exposed yet.
-- **Partial image redaction**: an image touching a redaction area is removed whole.
+- **Encryption**: encrypted documents must be opened with a password (`open_with_password`). Output can be encrypted or signed, but not both.
+- **Partial image redaction**: JPEG, JPEG 2000, CCITT, JBIG2 and inline images touching a redaction area are removed whole.
 - **Algorithms**: the built-in signer is RSA only. ECDSA works through a custom `Signer`. Verification checks RSA signatures.
-- **Roadmap**: embedded-font appearances for full Unicode, PAdES B-LT/B-LTA (DSS dictionary with OCSP/CRL), PKCS#12 loading, pixel-level image redaction, outline merging.
+- **Roadmap**: embedded-font appearances for full Unicode, PAdES B-LT/B-LTA (DSS dictionary with OCSP/CRL), PKCS#12 loading, partial redaction of JPEG images, signing encrypted files.
 
 Contributions are welcome. Please run `cargo fmt`, `cargo clippy --all-targets` and `cargo test` before opening a PR.
 

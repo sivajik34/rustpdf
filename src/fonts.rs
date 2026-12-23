@@ -281,7 +281,8 @@ pub(crate) fn encode_win_ansi(s: &str) -> (Vec<u8>, bool) {
 fn named_encoding(name: &[u8]) -> [char; 256] {
     match name {
         b"WinAnsiEncoding" => win_ansi_table(),
-        b"MacRomanEncoding" | b"StandardEncoding" | b"PDFDocEncoding" => latin1_table(),
+        b"MacRomanEncoding" => mac_roman_table(),
+        b"StandardEncoding" | b"PDFDocEncoding" => latin1_table(),
         _ => win_ansi_table(),
     }
 }
@@ -290,6 +291,20 @@ fn latin1_table() -> [char; 256] {
     let mut t = ['\0'; 256];
     for (i, c) in t.iter_mut().enumerate().skip(32) {
         *c = char::from_u32(i as u32).unwrap_or('\0');
+    }
+    t
+}
+
+/// Codes 0x80..=0xFF of MacRomanEncoding.
+const MAC_ROMAN_HIGH: &str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü\
+    †°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø\
+    ¿¡¬√ƒ≈∆«»…\u{A0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄¤‹›\u{FB01}\u{FB02}\
+    ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{F8FF}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
+
+fn mac_roman_table() -> [char; 256] {
+    let mut t = latin1_table();
+    for (slot, c) in t[0x80..].iter_mut().zip(MAC_ROMAN_HIGH.chars()) {
+        *slot = c;
     }
     t
 }
@@ -576,6 +591,13 @@ mod tests {
         assert_eq!(m[&0x46], "c");
         assert_eq!(m[&0x50], "x");
         assert_eq!(m[&0x51], "😀");
+    }
+
+    #[test]
+    fn mac_roman() {
+        assert_eq!(MAC_ROMAN_HIGH.chars().count(), 128);
+        let t = mac_roman_table();
+        assert_eq!((t[0x8E], t[0xD5], t[0xFF]), ('é', '’', 'ˇ'));
     }
 
     #[test]

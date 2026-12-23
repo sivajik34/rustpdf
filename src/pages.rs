@@ -12,6 +12,7 @@ use crate::objects::{
     as_dict, get, get_dict, inherited_page_attr, object_text, owned_subdict, pages_root_id,
     text_string_obj,
 };
+use crate::outline::{append_outline, drop_outline_targets, inline_named_dests, source_outline};
 
 const INHERITABLE: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
 
@@ -45,7 +46,7 @@ fn replace_refs(obj: &mut Object, dropped: &HashSet<ObjectId>) {
 }
 
 impl PdfDocument {
-    fn check_pages(&self, pages: &[u32]) -> Result<()> {
+    pub(crate) fn check_pages(&self, pages: &[u32]) -> Result<()> {
         let count = self.page_count();
         match pages.iter().find(|p| **p == 0 || **p > count) {
             Some(p) => Err(Error::PageOutOfRange { page: *p, count }),
@@ -54,7 +55,7 @@ impl PdfDocument {
     }
 
     /// Replace the page list with `order` (1-based numbers; duplicates are ignored).
-    /// Pages not listed are removed, with their form fields; links to them become null.
+    /// Pages not listed are removed, with their form fields and bookmarks; links to them become null.
     fn set_page_order(&mut self, order: &[u32]) -> Result<()> {
         self.check_pages(order)?;
         let all = self.doc.get_pages();
@@ -102,6 +103,7 @@ impl PdfDocument {
             remove_widgets(&mut self.doc, &orphan_widgets)?;
         }
         if !dropped.is_empty() {
+            drop_outline_targets(&mut self.doc, &dropped)?;
             for (id, obj) in self.doc.objects.iter_mut() {
                 if !dropped.contains(id) {
                     replace_refs(obj, &dropped);
@@ -175,10 +177,12 @@ impl PdfDocument {
 
     /// Append all pages of `other` to this document. Form fields are merged;
     /// top-level fields whose names collide are renamed (`name_2`, `name_3`, ...)
-    /// so they keep separate values. Outlines of `other` are not copied.
+    /// so they keep separate values. Bookmarks of `other` are added after the existing ones.
     pub fn append(&mut self, other: &PdfDocument) -> Result<()> {
         let mut src = other.doc.clone();
         materialize_inherited(&mut src);
+        // Named destinations are looked up in the catalog, which is not copied.
+        inline_named_dests(&mut src);
         materialize_inherited(&mut self.doc);
         let start = self
             .doc
@@ -191,6 +195,7 @@ impl PdfDocument {
             + 1;
         src.renumber_objects_with(start);
         let src_pages: Vec<ObjectId> = src.get_pages().into_values().collect();
+        let src_outline = source_outline(&src);
 
         // Form data of the source.
         let src_fields: Vec<ObjectId> = acroform(&src)
@@ -265,6 +270,10 @@ impl PdfDocument {
             r.set("Kids", kids);
             let count = r.get(b"Count").and_then(Object::as_i64).unwrap_or(0);
             r.set("Count", count + src_pages.len() as i64);
+        }
+
+        if let Some(outline) = src_outline {
+            append_outline(&mut self.doc, outline)?;
         }
 
         if !src_fields.is_empty() {

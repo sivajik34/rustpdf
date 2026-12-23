@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use lopdf::{Object, ObjectId, Stream, dictionary};
+use lopdf::{Object, ObjectId};
 
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
@@ -10,6 +10,7 @@ use crate::forms::{
     FieldKind, FieldValue, Node, acroform, field_kind, remove_widgets, terminal_fields,
 };
 use crate::geometry::{Matrix, Rect};
+use crate::objects::wrap_page_content;
 use crate::objects::{
     as_dict, catalog_id, fmt_num, get, get_dict, owned_subdict, page_resources, rect_of, resolve,
     unique_name,
@@ -151,23 +152,7 @@ impl PdfDocument {
         }
 
         resources.set("XObject", xobjects);
-        let mut contents: Vec<Object> = Vec::new();
-        let pre = self
-            .doc
-            .add_object(Stream::new(dictionary! {}, b"q\n".to_vec()));
-        contents.push(pre.into());
-        if let Ok(c) = self.doc.get_dictionary(page_id)?.get(b"Contents") {
-            match resolve(&self.doc, c) {
-                Object::Array(a) => contents.extend(a.iter().cloned()),
-                Object::Stream(_) => contents.push(c.clone()),
-                _ => {}
-            }
-        }
-        let post = self.doc.add_object(Stream::new(
-            dictionary! {},
-            format!("\nQ\n{ops}").into_bytes(),
-        ));
-        contents.push(post.into());
+        wrap_page_content(&mut self.doc, page_id, "", &ops)?;
 
         let remaining: Vec<Object> = order
             .iter()
@@ -175,7 +160,6 @@ impl PdfDocument {
             .map(|a| Object::Reference(*a))
             .collect();
         let page = self.doc.get_dictionary_mut(page_id)?;
-        page.set("Contents", contents);
         page.set("Resources", resources);
         if remaining.is_empty() {
             page.remove(b"Annots");

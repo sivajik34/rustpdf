@@ -9,6 +9,9 @@
 //! | Find and extract text | [`PdfDocument::find_text`], [`PdfDocument::page_text`] |
 //! | Permanently redact | [`PdfDocument::redact`], [`PdfDocument::redact_text`] |
 //! | Merge, split, reorder, rotate | [`PdfDocument::merge`], [`PdfDocument::split`], [`PdfDocument::extract_pages`], ... |
+//! | Watermarks, headers, page numbers | [`PdfDocument::stamp_text`], [`PdfDocument::stamp_all_pages`] |
+//! | Bookmarks and metadata | [`PdfDocument::bookmarks`], [`PdfDocument::set_bookmarks`], [`PdfDocument::set_metadata`] |
+//! | Password protection | [`PdfDocument::save_encrypted`] |
 //! | PAdES signatures | [`sign::sign_pdf`], [`sign::verify_signatures`] |
 //!
 //! ```no_run
@@ -30,23 +33,34 @@
 
 mod content;
 mod document;
+mod encrypt;
 mod error;
 mod flatten;
 mod fonts;
 pub mod forms;
 mod geometry;
+mod image;
+mod metadata;
 mod objects;
+mod outline;
 mod pages;
 mod redact;
 pub mod sign;
+mod stamp;
 mod text;
 
 pub use document::PdfDocument;
+pub use encrypt::EncryptOptions;
 pub use error::{Error, FieldKindName, Result};
 pub use forms::{Field, FieldKind, FieldValue};
 pub use geometry::{Matrix, Rect};
+pub use metadata::Metadata;
+pub use outline::Bookmark;
 pub use redact::{Redaction, RedactionOptions, RedactionReport};
+pub use stamp::{StampPosition, TextStamp};
 pub use text::{SearchOptions, TextGlyph, TextMatch};
 
 /// Re-export of the underlying PDF object library.
 pub use lopdf;
+/// Permission flags for [`EncryptOptions`].
+pub use lopdf::Permissions;

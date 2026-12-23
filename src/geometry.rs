@@ -165,6 +165,22 @@ impl Matrix {
         Rect { x0, y0, x1, y1 }
     }
 
+    /// The inverse transformation, or `None` if the matrix is singular.
+    pub fn inverse(&self) -> Option<Matrix> {
+        let det = self.a * self.d - self.b * self.c;
+        if !det.is_normal() {
+            return None;
+        }
+        Some(Matrix {
+            a: self.d / det,
+            b: -self.b / det,
+            c: -self.c / det,
+            d: self.a / det,
+            e: (self.c * self.f - self.d * self.e) / det,
+            f: (self.b * self.e - self.a * self.f) / det,
+        })
+    }
+
     pub(crate) fn from_operands(ops: &[f64]) -> Option<Matrix> {
         (ops.len() == 6).then(|| Matrix::new(ops[0], ops[1], ops[2], ops[3], ops[4], ops[5]))
     }
@@ -178,6 +194,8 @@ mod tests {
     fn concat_order() {
         let m = Matrix::scale(2.0, 2.0).then(&Matrix::translate(10.0, 0.0));
         assert_eq!(m.apply(1.0, 1.0), (12.0, 2.0));
+        assert_eq!(m.inverse().unwrap().apply(12.0, 2.0), (1.0, 1.0));
+        assert!(Matrix::scale(0.0, 1.0).inverse().is_none());
     }
 
     #[test]

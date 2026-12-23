@@ -1,6 +1,6 @@
 [package]
 name = "rustpdf"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "High-level, pure-Rust PDF form filling, flattening, true redaction, merging/splitting and PAdES digital signatures."
@@ -19,6 +19,7 @@ rsa-signer = ["dep:rsa"]
 [dependencies]
 lopdf = "0.48"
 sha2 = "0.11"
+getrandom = "0.4"
 thiserror = "2"
 rsa = { version = "0.10", optional = true, features = ["pkcs1v15"] }
 

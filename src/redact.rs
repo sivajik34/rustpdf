@@ -5,7 +5,8 @@
 //!
 //! * glyphs whose boxes fall in a redaction area are deleted from the content
 //!   stream (the remaining text keeps its exact position);
-//! * images and inline images touching an area are removed;
+//! * the pixels of images in an area are blanked; images in a format that
+//!   cannot be edited (e.g. JPEG) and inline images are removed whole;
 //! * text inside form XObjects is redacted recursively, on a private copy of
 //!   the XObject so other pages that share it are unaffected;
 //! * annotations (including form widgets and their field values) that
@@ -24,6 +25,7 @@ use crate::content::{EventKind, Glyph, analyze, image_bbox, lookup_xobject};
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
 use crate::geometry::{Matrix, Rect};
+use crate::image::{ImageRedaction, add_image, redact_image};
 use crate::objects::{
     fmt_num, owned_subdict, page_content, page_resources, rect_of, stream_data, unique_name,
 };
@@ -53,6 +55,9 @@ pub struct RedactionOptions {
     pub remove_annotations: bool,
     /// Grow each area by this many points on every side. Default: 0.
     pub padding: f64,
+    /// Remove every image that touches an area, instead of blanking only the
+    /// pixels inside it. Default: false.
+    pub remove_whole_images: bool,
 }
 
 impl Default for RedactionOptions {
@@ -61,6 +66,7 @@ impl Default for RedactionOptions {
             fill: Some([0.0, 0.0, 0.0]),
             remove_annotations: true,
             padding: 0.0,
+            remove_whole_images: false,
         }
     }
 }
@@ -69,7 +75,10 @@ impl Default for RedactionOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedactionReport {
     pub glyphs_removed: usize,
+    /// Images removed whole.
     pub images_removed: usize,
+    /// Images of which only the pixels inside an area were blanked.
+    pub images_redacted: usize,
     pub annotations_removed: usize,
     pub fields_removed: usize,
 }
@@ -150,6 +159,7 @@ impl PdfDocument {
             resources,
             Matrix::IDENTITY,
             regions,
+            opts,
             report,
             0,
         )?;
@@ -223,6 +233,9 @@ impl PdfDocument {
         let page = self.doc.get_dictionary_mut(page_id)?;
         page.set("Contents", stream_id);
         page.set("Resources", resources);
+        // Thumbnails and application data can hold a copy of the original page.
+        page.remove(b"Thumb");
+        page.remove(b"PieceInfo");
         if !remove.is_empty() {
             let kept: Vec<Object> = annots
                 .iter()
@@ -246,12 +259,14 @@ fn glyph_hit(b: &Rect, regions: &[Rect]) -> bool {
 
 /// Redact one content stream. Returns the new content, the (possibly updated) resources,
 /// and whether anything changed.
+#[allow(clippy::too_many_arguments)]
 fn redact_content(
     doc: &mut Document,
     content: &[u8],
     mut resources: lopdf::Dictionary,
     ctm: Matrix,
     regions: &[Rect],
+    opts: &RedactionOptions,
     report: &mut RedactionReport,
     depth: usize,
 ) -> Result<(Vec<u8>, lopdf::Dictionary, bool)> {
@@ -291,6 +306,7 @@ fn redact_content(
                 #[allow(clippy::large_enum_variant)]
                 enum Action {
                     RemoveImage,
+                    ReplaceImage(Box<Stream>),
                     Form {
                         data: Vec<u8>,
                         dict: lopdf::Dictionary,
@@ -301,10 +317,16 @@ fn redact_content(
                 }
                 let action = match lookup_xobject(doc, &resources, &name) {
                     Some(x) if x.is_image() => {
-                        if regions.iter().any(|r| r.intersects(&image_bbox(&ctm))) {
+                        if !regions.iter().any(|r| r.intersects(&image_bbox(&ctm))) {
+                            Action::None
+                        } else if opts.remove_whole_images {
                             Action::RemoveImage
                         } else {
-                            Action::None
+                            match redact_image(doc, x.stream, &ctm, regions) {
+                                ImageRedaction::Untouched => Action::None,
+                                ImageRedaction::Blanked(s) => Action::ReplaceImage(s),
+                                ImageRedaction::Unsupported => Action::RemoveImage,
+                            }
                         }
                     }
                     Some(x) if x.is_form() && depth < MAX_FORM_DEPTH => {
@@ -332,6 +354,22 @@ fn redact_content(
                         replace.insert(ev.op, Vec::new());
                         touched_names.insert(name);
                     }
+                    Action::ReplaceImage(image) => {
+                        report.images_redacted += 1;
+                        let new_id = add_image(doc, *image);
+                        let xo = xobjects
+                            .get_or_insert_with(|| owned_subdict(doc, &resources, b"XObject"));
+                        let new_name = unique_name(xo, "RdX");
+                        xo.set(new_name.clone(), new_id);
+                        replace.insert(
+                            ev.op,
+                            vec![Operation::new(
+                                "Do",
+                                vec![Object::Name(new_name.into_bytes())],
+                            )],
+                        );
+                        touched_names.insert(name);
+                    }
                     Action::Form {
                         data,
                         mut dict,
@@ -339,7 +377,7 @@ fn redact_content(
                         m,
                     } => {
                         let (new_content, new_res, changed) =
-                            redact_content(doc, &data, res, m, regions, report, depth + 1)?;
+                            redact_content(doc, &data, res, m, regions, opts, report, depth + 1)?;
                         if changed {
                             dict.remove(b"Filter");
                             dict.remove(b"DecodeParms");

@@ -1,6 +1,6 @@
 //! Small helpers over `lopdf` objects.
 
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
 use crate::error::{Result, malformed};
 use crate::geometry::Rect;
@@ -259,6 +259,35 @@ pub(crate) fn page_content(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>>
         }
     }
     Ok(out)
+}
+
+/// Draw `under` below and `over` above a page's existing content, which is
+/// isolated so that its graphics state does not leak into `over`.
+pub(crate) fn wrap_page_content(
+    doc: &mut Document,
+    page_id: ObjectId,
+    under: &str,
+    over: &str,
+) -> Result<()> {
+    let pre = doc.add_object(Stream::new(
+        dictionary! {},
+        format!("{under}q\n").into_bytes(),
+    ));
+    let mut contents: Vec<Object> = vec![pre.into()];
+    if let Ok(c) = doc.get_dictionary(page_id)?.get(b"Contents") {
+        match resolve(doc, c) {
+            Object::Array(a) => contents.extend(a.iter().cloned()),
+            Object::Stream(_) => contents.push(c.clone()),
+            _ => {}
+        }
+    }
+    let post = doc.add_object(Stream::new(
+        dictionary! {},
+        format!("\nQ\n{over}").into_bytes(),
+    ));
+    contents.push(post.into());
+    doc.get_dictionary_mut(page_id)?.set("Contents", contents);
+    Ok(())
 }
 
 /// Decoded content of a stream object.

@@ -127,7 +127,7 @@ fn redacts_text_inside_form_xobjects() {
 }
 
 #[test]
-fn region_redaction_removes_images_and_widgets() {
+fn region_redaction_blanks_images_and_removes_widgets() {
     let mut doc = open(&sample_form_pdf());
     doc.set_field("name", "Top Secret Name").unwrap();
     let report = doc
@@ -139,7 +139,7 @@ fn region_redaction_removes_images_and_widgets() {
             &RedactionOptions::default(),
         )
         .unwrap();
-    assert_eq!(report.images_removed, 1);
+    assert_eq!((report.images_removed, report.images_redacted), (0, 1));
     assert_eq!(report.annotations_removed, 1);
     assert_eq!(report.fields_removed, 1);
     let bytes = doc.to_bytes().unwrap();
