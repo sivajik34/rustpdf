@@ -6,6 +6,7 @@
 use lopdf::{Document, Object, ObjectId, Stream, dictionary};
 
 use super::{FF_COMB, FF_MULTILINE, FF_PASSWORD, acroform, ensure_acroform, inherited};
+use crate::embed::{Encoder, Font};
 use crate::error::Result;
 use crate::fonts::{FontInfo, encode_win_ansi};
 use crate::geometry::Rect;
@@ -241,19 +242,21 @@ pub(crate) struct ChoiceList<'a> {
     pub selected: &'a [usize],
 }
 
-fn wrap(text: &str, font: &FontInfo, size: f64, width: f64) -> (Vec<Vec<u8>>, bool) {
+fn wrap(text: &str, enc: &Encoder, size: f64, width: f64) -> (Vec<Vec<u8>>, bool) {
+    let font = &enc.info;
+    let space = enc.encode(" ").0;
     let mut lines = Vec::new();
     let mut lossless = true;
     for para in text.split('\n') {
         let para = para.trim_end_matches('\r');
         let mut line: Vec<u8> = Vec::new();
         for word in para.split(' ') {
-            let (wb, ok) = encode_win_ansi(word);
+            let (wb, ok) = enc.encode(word);
             lossless &= ok;
             let candidate = if line.is_empty() {
                 wb.clone()
             } else {
-                [line.as_slice(), b" ", wb.as_slice()].concat()
+                [line.as_slice(), &space, wb.as_slice()].concat()
             };
             if font.text_width(&candidate, size) <= width
                 || line.is_empty() && font.text_width(&wb, size) <= width
@@ -266,13 +269,11 @@ fn wrap(text: &str, font: &FontInfo, size: f64, width: f64) -> (Vec<Vec<u8>>, bo
             }
             // Break words longer than a line.
             let mut piece = Vec::new();
-            for b in wb {
-                piece.push(b);
-                if font.text_width(&piece, size) > width && piece.len() > 1 {
-                    let last = piece.pop().unwrap_or(b' ');
+            for c in wb.chunks(enc.unit()) {
+                if !piece.is_empty() && font.text_width(&[&piece, c].concat(), size) > width {
                     lines.push(std::mem::take(&mut piece));
-                    piece.push(last);
                 }
+                piece.extend_from_slice(c);
             }
             line = piece;
         }
@@ -285,12 +286,34 @@ fn wrap(text: &str, font: &FontInfo, size: f64, width: f64) -> (Vec<Vec<u8>>, bo
 /// Returns false if some characters could not be encoded in the font.
 pub(crate) fn render_text_like(
     doc: &mut Document,
+    fallback: Option<&Font>,
     widget: ObjectId,
     p: &ApParams,
     text: &str,
     list: Option<ChoiceList<'_>>,
 ) -> Result<bool> {
-    let (font_name, font_obj, font) = pick_font(doc, &p.da.font)?;
+    let shown: String = if p.flags & FF_PASSWORD != 0 {
+        "*".repeat(text.chars().count())
+    } else {
+        text.to_string()
+    };
+    let all_text = match &list {
+        Some(list) => list.labels.concat(),
+        // Wrapping re-joins words with spaces.
+        None => format!("{shown} "),
+    };
+    let (font_name, font_obj, enc) = match Encoder::fallback(doc, fallback, &all_text)? {
+        Some(enc) => (
+            b"Embedded".to_vec(),
+            enc.embedded_id().map_or(Object::Null, Object::Reference),
+            enc,
+        ),
+        None => {
+            let (name, obj, info) = pick_font(doc, &p.da.font)?;
+            (name, obj, Encoder::simple(info))
+        }
+    };
+    let font = &enc.info;
     let (w, h) = p.size();
     let pad = p.border_width.max(1.0) + 1.0;
     let avail_w = (w - 2.0 * pad).max(1.0);
@@ -337,7 +360,7 @@ pub(crate) fn render_text_like(
                     fmt_num(lh)
                 );
             }
-            let (bytes, ok) = encode_win_ansi(label);
+            let (bytes, ok) = enc.encode(label);
             lossless &= ok;
             let baseline = y + (lh - (asc - desc) * fs) / 2.0 - desc * fs;
             body += &line(aligned(font.text_width(&bytes, fs)), baseline, &bytes);
@@ -357,19 +380,14 @@ pub(crate) fn render_text_like(
         return Ok(lossless);
     }
 
-    let shown: String = if p.flags & FF_PASSWORD != 0 {
-        "*".repeat(text.chars().count())
-    } else {
-        text.to_string()
-    };
     let fs;
     if p.flags & FF_MULTILINE != 0 {
         let mut size = if p.da.size > 0.0 { p.da.size } else { 12.0 };
-        let mut wrapped = wrap(&shown, &font, size, avail_w);
+        let mut wrapped = wrap(&shown, &enc, size, avail_w);
         if p.da.size <= 0.0 {
             while size > 4.0 && wrapped.0.len() as f64 * size * 1.15 > h - 2.0 * pad {
                 size -= 0.5;
-                wrapped = wrap(&shown, &font, size, avail_w);
+                wrapped = wrap(&shown, &enc, size, avail_w);
             }
         }
         fs = size;
@@ -380,7 +398,7 @@ pub(crate) fn render_text_like(
             y -= fs * 1.15;
         }
     } else {
-        let (bytes, ok) = encode_win_ansi(&shown);
+        let (bytes, ok) = enc.encode(&shown);
         lossless &= ok;
         let comb = p.max_len.filter(|m| *m > 0 && p.flags & FF_COMB != 0);
         let mut size = p.da.size;
@@ -395,9 +413,9 @@ pub(crate) fn render_text_like(
         let y = (h - (asc - desc) * fs) / 2.0 - desc * fs;
         if let Some(cells) = comb {
             let cell = w / cells as f64;
-            for (i, b) in bytes.iter().enumerate().take(cells) {
-                let cw = font.text_width(&[*b], fs);
-                body += &line(i as f64 * cell + (cell - cw) / 2.0, y, &[*b]);
+            for (i, c) in bytes.chunks(enc.unit()).enumerate().take(cells) {
+                let cw = font.text_width(c, fs);
+                body += &line(i as f64 * cell + (cell - cw) / 2.0, y, c);
             }
         } else {
             body += &line(aligned(font.text_width(&bytes, fs)), y, &bytes);
@@ -505,7 +523,8 @@ mod tests {
     #[test]
     fn wrapping() {
         let f = FontInfo::helvetica();
-        let (lines, ok) = wrap("the quick brown fox jumps", &f, 10.0, 60.0);
+        let enc = Encoder::simple(FontInfo::helvetica());
+        let (lines, ok) = wrap("the quick brown fox jumps", &enc, 10.0, 60.0);
         assert!(ok);
         assert!(lines.len() > 1);
         for l in &lines {

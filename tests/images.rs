@@ -59,6 +59,53 @@ fn samples(doc: &mut PdfDocument) -> Vec<Vec<u8>> {
     images.into_iter().map(|(_, d)| d).collect()
 }
 
+#[cfg(feature = "jpeg")]
+#[test]
+fn blanks_part_of_a_jpeg() {
+    use jpeg_encoder::{ColorType, Encoder};
+    let encode = |color, comps: usize| {
+        let mut out = Vec::new();
+        Encoder::new(&mut out, 95)
+            .encode(&vec![200; 32 * 32 * comps], 32, 32, color)
+            .unwrap();
+        out
+    };
+    for (space, color, comps) in [
+        ("DeviceGray", ColorType::Luma, 1),
+        ("DeviceRGB", ColorType::Rgb, 3),
+    ] {
+        let extra = dictionary! {
+            "Width" => 32, "Height" => 32, "ColorSpace" => space, "Filter" => "DCTDecode",
+        };
+        let mut doc = image_pdf(UPRIGHT, extra.clone(), encode(color, comps), None);
+        // The left half.
+        let report = redact(&mut doc, Rect::new(90.0, 90.0, 120.0, 150.0));
+        assert_eq!((report.images_redacted, report.images_removed), (1, 0));
+        let doc = reload(&mut doc);
+        let image = doc
+            .as_lopdf()
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .find(|s| s.dict.has(b"Width"))
+            .unwrap();
+        let pixels = jpeg_decoder::Decoder::new(image.content.as_slice())
+            .decode()
+            .unwrap();
+        for row in pixels.chunks(32 * comps) {
+            assert!(row[..16 * comps].iter().all(|v| *v < 8));
+            assert!(row[16 * comps..].iter().all(|v| v.abs_diff(200) < 8));
+        }
+
+        // Dimensions that contradict the file are not trusted.
+        let mut wrong = extra;
+        wrong.set("Width", 64);
+        let mut doc = image_pdf(UPRIGHT, wrong, encode(color, comps), None);
+        let report = redact(&mut doc, Rect::new(101.0, 101.0, 109.0, 109.0));
+        assert_eq!((report.images_redacted, report.images_removed), (0, 1));
+    }
+}
+
 fn ramp() -> Vec<u8> {
     (1..=16).collect()
 }

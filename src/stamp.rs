@@ -3,6 +3,7 @@
 use lopdf::dictionary;
 
 use crate::document::PdfDocument;
+use crate::embed::Encoder;
 use crate::error::{Error, Result};
 use crate::fonts::{FontInfo, encode_win_ansi};
 use crate::geometry::{Matrix, Rect};
@@ -30,7 +31,8 @@ pub struct TextStamp {
     /// the page count.
     pub text: String,
     pub position: StampPosition,
-    /// Font size in points (the font is Helvetica).
+    /// Font size in points (the font is Helvetica, unless the text needs the
+    /// [fallback font](PdfDocument::set_fallback_font)).
     pub font_size: f64,
     /// RGB, 0.0–1.0.
     pub color: [f64; 3],
@@ -95,7 +97,8 @@ impl PdfDocument {
 
     /// Draw a line of text on the given pages (1-based).
     ///
-    /// Fails if the text contains characters outside WinAnsi (Western European).
+    /// Text with characters outside WinAnsi (Western European) needs a
+    /// [fallback font](PdfDocument::set_fallback_font) and fails without one.
     ///
     /// ```no_run
     /// # let mut doc = rustpdf::PdfDocument::open("in.pdf")?;
@@ -106,25 +109,36 @@ impl PdfDocument {
     /// ```
     pub fn stamp_text(&mut self, pages: &[u32], stamp: &TextStamp) -> Result<()> {
         self.check_pages(pages)?;
-        if !encode_win_ansi(&stamp.text).1 {
-            return Err(Error::InvalidValue {
-                field: "stamp text".into(),
-                reason: "contains characters that Helvetica (WinAnsi) cannot show".into(),
-            });
-        }
         if pages.is_empty() {
             return Ok(());
         }
+        // What gets drawn: the placeholders become digits.
+        let all_text = stamp.text.replace("{pages}", "").replace("{page}", "") + "0123456789";
+        let fallback = self.fallback_font.as_ref();
+        let enc = match Encoder::fallback(&mut self.doc, fallback, &all_text)? {
+            Some(enc) => enc,
+            None if encode_win_ansi(&all_text).1 => Encoder::simple(FontInfo::helvetica()),
+            None => {
+                return Err(Error::InvalidValue {
+                    field: "stamp text".into(),
+                    reason: "contains characters that neither Helvetica (WinAnsi) nor the \
+                             fallback font can show"
+                        .into(),
+                });
+            }
+        };
         let count = self.page_count().to_string();
-        let font_id = self.doc.add_object(dictionary! {
-            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
-            "Encoding" => "WinAnsiEncoding",
+        let font_id = enc.embedded_id().unwrap_or_else(|| {
+            self.doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                "Encoding" => "WinAnsiEncoding",
+            })
         });
         let alpha = stamp.opacity.clamp(0.0, 1.0);
         let gs_id = self
             .doc
             .add_object(dictionary! { "Type" => "ExtGState", "ca" => alpha, "CA" => alpha });
-        let metrics = FontInfo::helvetica();
+        let metrics = &enc.info;
 
         for page in pages {
             let page_id = self.page_id(*page)?;
@@ -132,7 +146,7 @@ impl PdfDocument {
                 .text
                 .replace("{pages}", &count)
                 .replace("{page}", &page.to_string());
-            let (bytes, _) = encode_win_ansi(&text);
+            let (bytes, _) = enc.encode(&text);
             let width = metrics.text_width(&bytes, stamp.font_size);
             let height = metrics.ascent * stamp.font_size;
 

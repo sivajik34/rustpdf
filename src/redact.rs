@@ -6,7 +6,7 @@
 //! * glyphs whose boxes fall in a redaction area are deleted from the content
 //!   stream (the remaining text keeps its exact position);
 //! * the pixels of images in an area are blanked; images in a format that
-//!   cannot be edited (e.g. JPEG) and inline images are removed whole;
+//!   cannot be edited (e.g. JPEG 2000) and inline images are removed whole;
 //! * text inside form XObjects is redacted recursively, on a private copy of
 //!   the XObject so other pages that share it are unaffected;
 //! * annotations (including form widgets and their field values) that

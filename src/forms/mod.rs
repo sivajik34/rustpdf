@@ -453,11 +453,15 @@ impl PdfDocument {
     /// * Combo boxes take an option (export value or label); editable ones take any text.
     /// * List boxes take one option, or `vec![...]` for multi-select.
     pub fn set_field(&mut self, name: &str, value: impl Into<FieldValue>) -> Result<()> {
+        self.set_field_value(name, value.into()).map(|_| ())
+    }
+
+    /// [`PdfDocument::set_field`], returning whether the value could be drawn completely.
+    pub(crate) fn set_field_value(&mut self, name: &str, value: FieldValue) -> Result<bool> {
         let node = terminal_fields(&self.doc)
             .into_iter()
             .find(|n| n.name == name)
             .ok_or_else(|| Error::FieldNotFound(name.into()))?;
-        let value = value.into();
         let kind = field_kind(&self.doc, node.id);
         let lossless = match kind {
             FieldKind::Text => self.set_text(&node, value)?,
@@ -478,7 +482,7 @@ impl PdfDocument {
             // Some characters are not in the built-in font; let the viewer rebuild appearances.
             af.set("NeedAppearances", true);
         }
-        Ok(())
+        Ok(lossless)
     }
 
     /// Fill many fields at once. Stops at the first error.
@@ -515,7 +519,14 @@ impl PdfDocument {
         let mut lossless = true;
         for w in &node.widgets {
             let params = ApParams::read(&self.doc, node.id, *w, flags);
-            lossless &= render_text_like(&mut self.doc, *w, &params, &text, None)?;
+            lossless &= render_text_like(
+                &mut self.doc,
+                self.fallback_font.as_ref(),
+                *w,
+                &params,
+                &text,
+                None,
+            )?;
         }
         Ok(lossless)
     }
@@ -670,13 +681,27 @@ impl PdfDocument {
                     labels: &labels,
                     selected: &indices,
                 };
-                lossless &= render_text_like(&mut self.doc, *w, &params, "", Some(list))?;
+                lossless &= render_text_like(
+                    &mut self.doc,
+                    self.fallback_font.as_ref(),
+                    *w,
+                    &params,
+                    "",
+                    Some(list),
+                )?;
             } else {
                 let shown = indices
                     .first()
                     .map(|i| opts[*i].1.clone())
                     .unwrap_or_else(|| exports.first().cloned().unwrap_or_default());
-                lossless &= render_text_like(&mut self.doc, *w, &params, &shown, None)?;
+                lossless &= render_text_like(
+                    &mut self.doc,
+                    self.fallback_font.as_ref(),
+                    *w,
+                    &params,
+                    &shown,
+                    None,
+                )?;
             }
         }
         Ok(lossless)

@@ -33,6 +33,7 @@
 
 mod content;
 mod document;
+mod embed;
 mod encrypt;
 mod error;
 mod flatten;
@@ -50,6 +51,7 @@ mod stamp;
 mod text;
 
 pub use document::PdfDocument;
+pub use embed::Font;
 pub use encrypt::EncryptOptions;
 pub use error::{Error, FieldKindName, Result};
 pub use forms::{Field, FieldKind, FieldValue};

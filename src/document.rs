@@ -2,6 +2,7 @@ use std::path::Path;
 
 use lopdf::{Document, Object, ObjectId};
 
+use crate::embed::Font;
 use crate::error::{Error, Result};
 use crate::geometry::Rect;
 use crate::objects::{catalog_id, page_media_box};
@@ -16,6 +17,7 @@ use crate::objects::{catalog_id, page_media_box};
 #[derive(Debug, Clone)]
 pub struct PdfDocument {
     pub(crate) doc: Document,
+    pub(crate) fallback_font: Option<Font>,
 }
 
 impl PdfDocument {
@@ -50,7 +52,10 @@ impl PdfDocument {
         if doc.is_encrypted() {
             return Err(Error::Encrypted);
         }
-        Ok(PdfDocument { doc })
+        Ok(PdfDocument {
+            doc,
+            fallback_font: None,
+        })
     }
 
     /// Borrow the underlying `lopdf` document.
@@ -66,6 +71,24 @@ impl PdfDocument {
     /// Unwrap into the underlying `lopdf` document.
     pub fn into_lopdf(self) -> Document {
         self.doc
+    }
+
+    /// Use `font` for form values and stamps that contain characters outside
+    /// WinAnsi (Western European), such as Greek, Cyrillic, Chinese or Japanese.
+    /// Only the glyphs that are used get embedded.
+    ///
+    /// Without a fallback font, such form values are left for the viewer to
+    /// draw, and such stamps fail. The same goes for text the font does not
+    /// [support](Font::supports).
+    ///
+    /// ```no_run
+    /// # let mut doc = rustpdf::PdfDocument::open("in.pdf")?;
+    /// doc.set_fallback_font(Some(rustpdf::Font::open("NotoSansJP-Regular.ttf")?));
+    /// doc.set_field("name", "山田太郎")?;
+    /// # Ok::<(), rustpdf::Error>(())
+    /// ```
+    pub fn set_fallback_font(&mut self, font: Option<Font>) {
+        self.fallback_font = font;
     }
 
     /// Number of pages.

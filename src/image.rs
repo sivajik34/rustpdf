@@ -75,6 +75,55 @@ fn pixel_range(
     ))
 }
 
+/// True if the image is JPEG data without further filters or colour overrides.
+fn is_jpeg(image: &Stream) -> bool {
+    image.filters().is_ok_and(|f| f == [b"DCTDecode"]) && !image.dict.has(b"DecodeParms")
+}
+
+/// Decode to interleaved samples, provided the JPEG is what the dictionary says it is.
+#[cfg(feature = "jpeg")]
+fn decode_jpeg(image: &Stream, w: usize, h: usize, comps: usize) -> Option<Vec<u8>> {
+    use jpeg_decoder::{Decoder, PixelFormat};
+    let mut decoder = Decoder::new(image.content.as_slice());
+    decoder.set_max_decoding_buffer_size(MAX_DECODED);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    // CMYK JPEGs come in inverted and plain variants that cannot be told apart reliably.
+    let format = match comps {
+        1 => PixelFormat::L8,
+        3 => PixelFormat::RGB24,
+        _ => return None,
+    };
+    let as_declared =
+        info.pixel_format == format && (info.width.into(), info.height.into()) == (w, h);
+    as_declared.then(|| decoder.decode().ok())?
+}
+
+#[cfg(feature = "jpeg")]
+fn encode_jpeg(data: &[u8], w: usize, h: usize, comps: usize) -> Option<Vec<u8>> {
+    use jpeg_encoder::{ColorType, Encoder};
+    let color = if comps == 1 {
+        ColorType::Luma
+    } else {
+        ColorType::Rgb
+    };
+    let mut out = Vec::new();
+    Encoder::new(&mut out, 92)
+        .encode(data, w.try_into().ok()?, h.try_into().ok()?, color)
+        .ok()?;
+    Some(out)
+}
+
+#[cfg(not(feature = "jpeg"))]
+fn decode_jpeg(_: &Stream, _: usize, _: usize, _: usize) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(feature = "jpeg"))]
+fn encode_jpeg(_: &[u8], _: usize, _: usize, _: usize) -> Option<Vec<u8>> {
+    None
+}
+
 fn clear_bits(row: &mut [u8], bits: Range<usize>) {
     for bit in bits {
         row[bit / 8] &= !(0x80 >> (bit % 8));
@@ -106,7 +155,12 @@ fn blank(
         (1, 1)
     } else {
         (
-            get_num(doc, dict, b"BitsPerComponent")? as usize,
+            // Optional for JPEG, which is always 8 bits.
+            get_num(doc, dict, b"BitsPerComponent").unwrap_or(if is_jpeg(image) {
+                8.0
+            } else {
+                0.0
+            }) as usize,
             components(doc, dict.get(b"ColorSpace").ok()?)?,
         )
     };
@@ -145,7 +199,13 @@ fn blank(
     let bpp = bpc.checked_mul(comps)?;
     let row_len = w.checked_mul(bpp)?.div_ceil(8);
     let len = row_len.checked_mul(h).filter(|l| *l <= MAX_DECODED)?;
-    let mut data = if dict.has(b"Filter") {
+    let jpeg = is_jpeg(image);
+    let mut data = if jpeg {
+        if bpc != 8 {
+            return None;
+        }
+        decode_jpeg(image, w, h, comps)?
+    } else if dict.has(b"Filter") {
         image.decompressed_content_with_limit(MAX_DECODED).ok()?
     } else {
         image.content.clone()
@@ -179,8 +239,15 @@ fn blank(
         // Streams must be indirect; the caller adds them to the document.
         dict.set(key, Object::Stream(*mask));
     }
-    let mut out = Stream::new(dict, data);
-    out.compress().ok()?;
+    let out = if jpeg {
+        // Samples would be many times larger than the original file.
+        dict.set("Filter", "DCTDecode");
+        Stream::new(dict, encode_jpeg(&data, w, h, comps)?)
+    } else {
+        let mut out = Stream::new(dict, data);
+        out.compress().ok()?;
+        out
+    };
     Some(ImageRedaction::Blanked(Box::new(out)))
 }
 

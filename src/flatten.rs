@@ -24,6 +24,9 @@ impl PdfDocument {
     /// Flatten every field except signature fields: their current appearance
     /// becomes ordinary page content and the fields are removed. When no
     /// fields remain, the AcroForm is removed.
+    ///
+    /// Fails if a value contains characters that cannot be drawn. A
+    /// [fallback font](PdfDocument::set_fallback_font) that has them solves this.
     pub fn flatten_form(&mut self) -> Result<()> {
         let nodes: Vec<Node> = terminal_fields(&self.doc)
             .into_iter()
@@ -46,7 +49,7 @@ impl PdfDocument {
         self.flatten_nodes(nodes)
     }
 
-    fn refresh_appearances(&mut self, nodes: &[Node]) {
+    fn refresh_appearances(&mut self, nodes: &[Node]) -> Result<()> {
         let need = acroform(&self.doc)
             .and_then(|af| get(&self.doc, af, b"NeedAppearances"))
             .and_then(|o| o.as_bool().ok())
@@ -80,19 +83,28 @@ impl PdfDocument {
                     }
                     v => v,
                 };
-                let _ = self.set_field(&node.name, value);
+                // Other errors mean the stored value is invalid; keep what is there.
+                if let Ok(false) = self.set_field_value(&node.name, value) {
+                    return Err(Error::InvalidValue {
+                        field: node.name.clone(),
+                        reason: "contains characters that the available fonts cannot show; \
+                                 set a fallback font before flattening"
+                            .into(),
+                    });
+                }
             }
         }
         if need && let Some(af) = crate::forms::acroform_mut(&mut self.doc) {
             af.remove(b"NeedAppearances");
         }
+        Ok(())
     }
 
     fn flatten_nodes(&mut self, nodes: Vec<Node>) -> Result<()> {
         if nodes.is_empty() {
             return Ok(());
         }
-        self.refresh_appearances(&nodes);
+        self.refresh_appearances(&nodes)?;
         let widgets: HashSet<ObjectId> = nodes
             .iter()
             .flat_map(|n| n.widgets.iter().copied())

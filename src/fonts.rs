@@ -46,6 +46,17 @@ impl FontInfo {
         }
     }
 
+    /// An embedded font whose two-byte codes are glyph ids.
+    pub fn cid(widths: HashMap<u32, f64>, ascent: f64, descent: f64) -> FontInfo {
+        FontInfo {
+            two_byte: true,
+            widths,
+            ascent,
+            descent,
+            ..FontInfo::helvetica()
+        }
+    }
+
     /// Read metrics from a font dictionary. Never fails: unknown data falls back to defaults.
     pub fn load(doc: &Document, font: &Dictionary) -> FontInfo {
         let subtype = get_name(doc, font, b"Subtype").unwrap_or(b"Type1");
@@ -246,7 +257,7 @@ impl FontInfo {
         }
     }
 
-    /// Width of a WinAnsi-encoded byte string at `size` points (for simple fonts).
+    /// Width of an encoded string at `size` points.
     pub fn text_width(&self, bytes: &[u8], size: f64) -> f64 {
         self.codes(bytes)
             .iter()

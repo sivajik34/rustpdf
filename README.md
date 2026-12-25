@@ -16,9 +16,28 @@ Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.
 - ✍️ **PAdES signatures** (`ETSI.CAdES.detached`): baseline B-B, B-T with your timestamp authority, visible or invisible, certification (DocMDP), multiple signatures via incremental updates
 - ✅ **Signature integrity checks**, cross-tested against OpenSSL's CMS implementation
 
+## Command line
+
+No Rust code needed. With a [Rust toolchain](https://rustup.rs) installed:
+
+```sh
+cargo install rustpdf
+
+rustpdf info   form.pdf
+rustpdf fill   form.pdf name="Jane Doe" agree=true -o filled.pdf --flatten
+rustpdf redact filled.pdf "123-45-6789" -o safe.pdf
+rustpdf merge  safe.pdf terms.pdf -o pack.pdf
+rustpdf stamp  pack.pdf "Page {page} of {pages}" --at bottom -o numbered.pdf
+RUSTPDF_NEW_PASSWORD=... rustpdf encrypt numbered.pdf -o protected.pdf
+```
+
+`rustpdf help` lists all commands: `info`, `text`, `fill`, `flatten`, `redact`, `merge`, `split`, `pages`, `rotate`, `stamp`, `encrypt`, `decrypt`, `sign` and `verify`.
+
+## Library
+
 ```toml
 [dependencies]
-rustpdf = "0.2"
+rustpdf = "0.3"
 ```
 
 ## Quick tour
@@ -72,7 +91,14 @@ doc.flatten_fields(&["zip"])?;          // or flatten_form() for all fields
 | Combo box | an option's export value or label; any text if the box is editable |
 | List box | one option, or `vec![...]` for multi-select |
 
-Appearance streams use the field's `/DA` font when it is a simple font, falling back to Helvetica (WinAnsi). If a value contains characters outside WinAnsi, the value is still stored correctly and `NeedAppearances` is set so viewers rebuild the appearance. Embedding a font for full Unicode appearances is on the roadmap.
+Appearance streams use the field's `/DA` font when it is a simple font, falling back to Helvetica (WinAnsi, i.e. Western European). For other characters, supply a TrueType or OpenType font; only the glyphs used are embedded:
+
+```rust
+doc.set_fallback_font(Some(rustpdf::Font::open("NotoSansJP-Regular.ttf")?));
+doc.set_field("name", "山田太郎")?;
+```
+
+This works for scripts written character by character, such as Greek, Cyrillic, Chinese, Japanese and Korean. Scripts that need shaping or right-to-left layout (Arabic, Hebrew, Devanagari, Thai, ...) are not supported yet. If a value cannot be drawn, it is still stored correctly and `NeedAppearances` is set so viewers draw it, but flattening it returns an error.
 
 Filling a field removes XFA data, if present, so XFA-aware viewers don't show stale values.
 
@@ -94,7 +120,7 @@ What redaction does:
 
 - **Text**: each glyph whose box falls inside an area is deleted from its `Tj`/`TJ`/`'`/`"` operator. The surviving glyphs keep their exact positions, so layout does not shift.
 - **Form XObjects**: their text is redacted recursively, on a private copy, so other pages sharing the XObject are not touched.
-- **Images**: the pixels inside an area are blanked, in the image and in its masks. This works for uncompressed, Flate, LZW and run-length images. Images in other formats (JPEG, JPEG 2000, CCITT, JBIG2) and inline images are removed whole. Set `remove_whole_images: true` to always remove the whole image.
+- **Images**: the pixels inside an area are blanked, in the image and in its masks. This works for uncompressed, Flate, LZW, run-length, and gray or RGB JPEG images (JPEGs are re-encoded at quality 92). Images in other formats (CMYK JPEG, JPEG 2000, CCITT, JBIG2) and inline images are removed whole. Set `remove_whole_images: true` to always remove the whole image.
 - **Annotations**: annotations that overlap an area are removed. That includes form widgets, together with their field values and popups.
 - **Leftover objects**: replaced objects are pruned, and saving always rewrites the whole file. Earlier incremental revisions holding the original content are not carried over.
 - **Cover box**: an opaque box (configurable, or none) is painted over each area.
@@ -131,7 +157,7 @@ doc.set_bookmarks(&bookmarks)?;
 doc.set_metadata(&Metadata { title: Some("Contract pack".into()), ..doc.metadata() })?;
 ```
 
-Stamps are placed relative to the page as displayed, so they also land correctly on rotated and cropped pages. They use Helvetica and accept Western European (WinAnsi) characters only; other text is rejected with an error.
+Stamps are placed relative to the page as displayed, so they also land correctly on rotated and cropped pages. They use Helvetica, or the fallback font for text outside Western European; text that neither can show is rejected with an error.
 
 ## Encryption
 
@@ -191,6 +217,13 @@ The key and certificate in `tests/fixtures` are **for tests only**. They are pub
 
 `PdfDocument` wraps `lopdf::Document`. Use `as_lopdf()`, `as_lopdf_mut()` or `into_lopdf()` for anything not covered here, and `PdfDocument::from_lopdf()` to come back.
 
+## Cargo features
+
+| Feature | Default | Effect |
+|---|---|---|
+| `rsa-signer` | yes | Built-in RSA signer |
+| `jpeg` | yes | Redact parts of JPEG images; without it they are removed whole |
+
 ## Limitations and roadmap
 
 `rustpdf` is young. Known gaps:
@@ -198,9 +231,9 @@ The key and certificate in `tests/fixtures` are **for tests only**. They are pub
 - **Fonts**: font metrics are approximate for non-embedded standard fonts other than Helvetica/Courier, which affects redaction box precision for Times or Symbol text. Simple-font `/Differences` glyph names are mapped for common Latin glyphs only.
 - **CID fonts**: CID-keyed fonts are assumed to use 2-byte codes (true for `Identity-H` and most CJK CMaps), and text search needs a `ToUnicode` map.
 - **Encryption**: encrypted documents must be opened with a password (`open_with_password`). Output can be encrypted or signed, but not both.
-- **Partial image redaction**: JPEG, JPEG 2000, CCITT, JBIG2 and inline images touching a redaction area are removed whole.
+- **Partial image redaction**: CMYK JPEG, JPEG 2000, CCITT, JBIG2 and inline images touching a redaction area are removed whole.
 - **Algorithms**: the built-in signer is RSA only. ECDSA works through a custom `Signer`. Verification checks RSA signatures.
-- **Roadmap**: embedded-font appearances for full Unicode, PAdES B-LT/B-LTA (DSS dictionary with OCSP/CRL), PKCS#12 loading, partial redaction of JPEG images, signing encrypted files.
+- **Roadmap**: shaping for Arabic, Indic and other complex scripts, PAdES B-LT/B-LTA (DSS dictionary with OCSP/CRL), PKCS#12 loading, signing encrypted files.
 
 Contributions are welcome. Please run `cargo fmt`, `cargo clippy --all-targets` and `cargo test` before opening a PR.
 

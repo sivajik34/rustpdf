@@ -1,6 +1,6 @@
 [package]
 name = "rustpdf"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "High-level, pure-Rust PDF form filling, flattening, true redaction, merging/splitting and PAdES digital signatures."
@@ -12,9 +12,11 @@ keywords = ["pdf", "acroform", "redaction", "pades", "signature"]
 categories = ["encoding", "text-processing", "cryptography"]
 
 [features]
-default = ["rsa-signer"]
+default = ["rsa-signer", "jpeg"]
 ## Built-in RSA (PKCS#1 v1.5 / SHA-256) signer that loads PEM/DER keys and certificates.
 rsa-signer = ["dep:rsa"]
+## Redact parts of JPEG images. Without it, JPEG images touching a redaction area are removed whole.
+jpeg = ["dep:jpeg-decoder", "dep:jpeg-encoder"]
 
 [dependencies]
 lopdf = "0.48"
@@ -22,6 +24,10 @@ sha2 = "0.11"
 getrandom = "0.4"
 thiserror = "2"
 rsa = { version = "0.10", optional = true, features = ["pkcs1v15"] }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+subsetter = { version = "0.2", default-features = false }
+jpeg-decoder = { version = "0.3", default-features = false, optional = true }
+jpeg-encoder = { version = "0.7.1", default-features = false, optional = true }
 
 [dev-dependencies]
 
