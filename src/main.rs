@@ -287,6 +287,14 @@ fn redact(args: &Args) -> Result<String> {
         out += &format!("`{needle}`: {} match(es)\n", found.len());
         matches.extend(found);
     }
+    let unreadable = doc.pages_with_unreadable_text()?;
+    if !unreadable.is_empty() {
+        let pages: Vec<String> = unreadable.iter().map(u32::to_string).collect();
+        out += &format!(
+            "WARNING: some text on page {} cannot be read by software and was not searched.\n",
+            pages.join(", ")
+        );
+    }
     doc.redact_matches(&matches, &opts)?;
     doc.remove_metadata()?;
     out += &save(&mut doc, output)?;

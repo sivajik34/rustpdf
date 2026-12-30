@@ -32,3 +32,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
       - run: cargo check --all-features
+
+  real-files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 tests/fetch_corpus.py target/corpus
+      - run: cargo test --release --test corpus -- --nocapture
+        env:
+          RUSTPDF_CORPUS: target/corpus

@@ -48,9 +48,19 @@ impl PdfDocument {
     }
 
     /// Wrap an existing `lopdf` document.
-    pub fn from_lopdf(doc: Document) -> Result<Self> {
+    pub fn from_lopdf(mut doc: Document) -> Result<Self> {
         if doc.is_encrypted() {
             return Err(Error::Encrypted);
+        }
+        // lopdf returns no data for streams with an empty list of filters.
+        for object in doc.objects.values_mut() {
+            if let Object::Stream(s) = object
+                && let Ok(Object::Array(filters)) = s.dict.get(b"Filter")
+                && filters.is_empty()
+            {
+                s.dict.remove(b"Filter");
+                s.dict.remove(b"DecodeParms");
+            }
         }
         Ok(PdfDocument {
             doc,

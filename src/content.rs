@@ -24,8 +24,15 @@ pub(crate) struct Glyph {
     /// Horizontal displacement in text space, including char/word spacing and scaling.
     pub advance: f64,
     pub text: String,
+    /// The font says which characters the glyph stands for.
+    pub certain: bool,
     /// Approximate font size in user space (used for layout heuristics).
     pub size: f64,
+    /// Where the glyph starts and ends on its baseline, in user space.
+    pub start: (f64, f64),
+    pub end: (f64, f64),
+    /// Direction of the text, as a unit vector.
+    pub dir: (f64, f64),
 }
 
 #[derive(Debug, Clone)]
@@ -183,7 +190,8 @@ pub(crate) fn analyze(
                     kind: EventKind::Text {
                         glyphs,
                         font_size: gs.font_size,
-                        h_scale: gs.h_scale,
+                        // Applies to horizontal text only.
+                        h_scale: if font.vertical { 1.0 } else { gs.h_scale },
                         font,
                         font_name: gs.font_name.clone(),
                     },
@@ -212,8 +220,17 @@ pub(crate) fn analyze(
 
 fn show_text(font: &FontInfo, gs: &GState, tm: &mut Matrix, elems: &[&Object]) -> Vec<Glyph> {
     let fs = gs.font_size;
-    let th = gs.h_scale;
-    let mut glyphs = Vec::new();
+    let th = if font.vertical { 1.0 } else { gs.h_scale };
+    let along = |distance: f64| {
+        if font.vertical {
+            Matrix::translate(0.0, distance)
+        } else {
+            Matrix::translate(distance, 0.0)
+        }
+    };
+    let mut glyphs: Vec<Glyph> = Vec::new();
+    // Where the last glyph ends without the character spacing.
+    let mut bare_end = None;
     for (elem, obj) in elems.iter().enumerate() {
         match obj {
             Object::String(bytes, _) => {
@@ -222,31 +239,58 @@ fn show_text(font: &FontInfo, gs: &GState, tm: &mut Matrix, elems: &[&Object]) -
                     let trm = Matrix::new(fs * th, 0.0, 0.0, fs, 0.0, gs.rise)
                         .then(tm)
                         .then(&gs.ctm);
-                    let bbox =
-                        trm.apply_rect(&Rect::new(0.0, font.descent, w0.max(0.1), font.ascent));
+                    // Vertical text is centred, and hangs below its origin.
+                    let (dx, dy) = if font.vertical {
+                        (-w0 / 2.0, -0.88)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let bbox = trm.apply_rect(&Rect::new(
+                        dx,
+                        dy + font.descent,
+                        dx + w0.max(0.1),
+                        dy + font.ascent,
+                    ));
                     let m = tm.then(&gs.ctm);
                     let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
-                    let is_space = !font.two_byte && code == 32;
-                    let advance =
-                        (w0 * fs + gs.char_spacing + if is_space { gs.word_spacing } else { 0.0 })
-                            * th;
+                    let word_spacing = if range.len() == 1 && code == 32 {
+                        gs.word_spacing
+                    } else {
+                        0.0
+                    };
+                    let extent = if font.vertical { -fs } else { w0 * fs };
+                    let advance = (extent + gs.char_spacing + word_spacing) * th;
+                    let point = |distance: f64| along(distance).then(&m).apply(0.0, 0.0);
+                    let start = point(0.0);
+                    let ahead = point(if font.vertical { -1.0 } else { 1.0 });
+                    let (x, y) = (ahead.0 - start.0, ahead.1 - start.1);
+                    let length = x.hypot(y).max(1e-9);
+                    bare_end = Some(point(extent * th));
                     glyphs.push(Glyph {
                         elem,
                         bytes: range,
                         bbox,
                         advance,
                         text: font.decode(code),
+                        certain: font.is_certain(code),
                         size: (fs * scale).abs(),
+                        start,
+                        // Letter spacing is not a gap between words.
+                        end: point((extent + gs.char_spacing) * th),
+                        dir: (x / length, y / length),
                     });
-                    *tm = Matrix::translate(advance, 0.0).then(tm);
+                    *tm = along(advance).then(tm);
                 }
             }
             other => {
                 if let Some(n) = num(other) {
-                    *tm = Matrix::translate(-n / 1000.0 * fs * th, 0.0).then(tm);
+                    *tm = along(-n / 1000.0 * fs * th).then(tm);
                 }
             }
         }
+    }
+    if let (Some(last), Some(end)) = (glyphs.last_mut(), bare_end) {
+        last.end = end;
     }
     glyphs
 }

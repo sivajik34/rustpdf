@@ -4,24 +4,46 @@
 //! and the code → Unicode mapping, which is what text search, redaction and
 //! form appearance generation need.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object};
 
+use crate::glyphnames::text_of;
 use crate::objects::{
     as_dict, get, get_array, get_dict, get_name, get_num, num, resolve, stream_data,
 };
 
+/// How strings are split into character codes.
+#[derive(Debug, Clone)]
+enum Codes {
+    OneByte,
+    TwoBytes,
+    /// Codes whose bytes all lie between those of a lower and an upper bound.
+    Ranges(Vec<(Vec<u8>, Vec<u8>)>),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct FontInfo {
-    /// Codes are two bytes wide (Type0/CID fonts).
-    pub two_byte: bool,
+    codes: Codes,
+    /// Glyph selector (CID) for each code, if they differ.
+    cids: Option<HashMap<u32, u32>>,
+    /// Text for each CID, read from the embedded font.
+    cid_text: HashMap<u32, String>,
+    /// Codes are UTF-16.
+    unicode_codes: bool,
+    /// Text runs from top to bottom.
+    pub vertical: bool,
+    composite: bool,
     widths: HashMap<u32, f64>,
     default_width: f64,
     /// Converts glyph-space widths to text space per unit of font size.
     scale: f64,
     to_unicode: HashMap<u32, String>,
     encoding: Box<[char; 256]>,
+    /// Codes that stand for several characters.
+    names: HashMap<u32, String>,
+    /// Codes whose character is only a guess.
+    guessed: HashSet<u32>,
     /// The font has the glyphs that `encoding` promises (it is not a subset).
     complete: bool,
     /// Ascent and descent in text space per unit of font size (e.g. 0.8 and -0.2).
@@ -37,7 +59,14 @@ impl FontInfo {
             widths.insert(32 + i as u32, *w as f64);
         }
         FontInfo {
-            two_byte: false,
+            codes: Codes::OneByte,
+            cids: None,
+            cid_text: HashMap::new(),
+            unicode_codes: false,
+            vertical: false,
+            composite: false,
+            names: HashMap::new(),
+            guessed: HashSet::new(),
             widths,
             default_width: 556.0,
             scale: 0.001,
@@ -52,7 +81,8 @@ impl FontInfo {
     /// An embedded font whose two-byte codes are glyph ids.
     pub fn cid(widths: HashMap<u32, f64>, ascent: f64, descent: f64) -> FontInfo {
         FontInfo {
-            two_byte: true,
+            codes: Codes::TwoBytes,
+            composite: true,
             widths,
             ascent,
             descent,
@@ -91,10 +121,24 @@ impl FontInfo {
                         match resolve(doc, item) {
                             Object::Integer(i) => code = (*i).clamp(0, 255) as usize,
                             Object::Name(n) => {
-                                if code < 256
-                                    && let Some(ch) = glyph_name_to_char(n)
-                                {
-                                    enc[code] = ch;
+                                if code < 256 {
+                                    let text = std::str::from_utf8(n).ok().and_then(text_of);
+                                    let mut chars = text.iter().flat_map(|t| t.chars());
+                                    match (chars.next(), chars.next()) {
+                                        (Some(c), None) => {
+                                            enc[code] = c;
+                                            info.names.remove(&(code as u32));
+                                        }
+                                        (Some(_), _) => {
+                                            let text = text.unwrap_or_default();
+                                            info.names.insert(code as u32, text);
+                                        }
+                                        // An unknown name: the code is a good guess.
+                                        _ if n != b".notdef" => {
+                                            info.guessed.insert(code as u32);
+                                        }
+                                        _ => {}
+                                    }
                                 }
                                 code += 1;
                             }
@@ -150,16 +194,22 @@ impl FontInfo {
 
     fn load_type0(doc: &Document, font: &Dictionary) -> FontInfo {
         let mut info = FontInfo {
-            two_byte: true,
+            codes: Codes::TwoBytes,
+            composite: true,
             widths: HashMap::new(),
             default_width: 1000.0,
-            scale: 0.001,
             to_unicode: load_to_unicode(doc, font),
-            encoding: Box::new(latin1_table()),
+            encoding: Box::new(['\0'; 256]),
             complete: false,
             ascent: 0.88,
             descent: -0.12,
+            ..FontInfo::helvetica()
         };
+        match get(doc, font, b"Encoding") {
+            Some(Object::Name(name)) => info.use_predefined_cmap(name),
+            Some(Object::Stream(s)) => info.use_embedded_cmap(&stream_data(s)),
+            _ => {}
+        }
         let desc = get_array(doc, font, b"DescendantFonts")
             .and_then(|a| a.first())
             .and_then(|o| as_dict(doc, o));
@@ -201,6 +251,9 @@ impl FontInfo {
             }
             if let Some(d) = get_dict(doc, cid, b"FontDescriptor") {
                 info.apply_descriptor(doc, d);
+                if info.to_unicode.is_empty() && !info.unicode_codes {
+                    info.cid_text = embedded_text(doc, cid, d);
+                }
             }
         }
         info
@@ -217,32 +270,146 @@ impl FontInfo {
         }
     }
 
+    /// Set up one of the CMaps every PDF reader knows. Their tables are large,
+    /// so only the way they split strings is known here, not the CIDs.
+    fn use_predefined_cmap(&mut self, name: &[u8]) {
+        let name = String::from_utf8_lossy(name);
+        self.vertical = name.ends_with("-V") || name == "V";
+        self.unicode_codes = name.contains("UCS2") || name.contains("UTF16");
+        // Encodings that mix ASCII with two-byte characters.
+        let two_bytes: &[([u8; 2], [u8; 2])] = if name.contains("RKSJ") {
+            &[([0x81, 0x40], [0x9F, 0xFC]), ([0xE0, 0x40], [0xFC, 0xFC])]
+        } else if ["EUC", "GBK", "GBpc", "B5", "HKscs", "KSC"]
+            .iter()
+            .any(|s| name.contains(s))
+            && name != "KSC-H"
+            && name != "KSC-V"
+        {
+            &[([0x81, 0x30], [0xFE, 0xFE])]
+        } else {
+            return;
+        };
+        let mut ranges = vec![(vec![0x00], vec![0x80])];
+        if name.contains("RKSJ") {
+            ranges.push((vec![0xA0], vec![0xDF]));
+        }
+        ranges.extend(two_bytes.iter().map(|(lo, hi)| (lo.to_vec(), hi.to_vec())));
+        self.codes = Codes::Ranges(ranges);
+        for (i, c) in latin1_table().into_iter().enumerate().take(0x7F) {
+            self.encoding[i] = c;
+        }
+    }
+
+    fn use_embedded_cmap(&mut self, data: &[u8]) {
+        let toks = tokenize(data);
+        let mut ranges = Vec::new();
+        let mut cids = HashMap::new();
+        let mut i = 0;
+        while i < toks.len() {
+            let Tok::Word(word) = &toks[i] else {
+                i += 1;
+                continue;
+            };
+            i += 1;
+            match word.as_str() {
+                "WMode" => self.vertical = toks.get(i) == Some(&Tok::Word("1".into())),
+                "begincodespacerange" => {
+                    while let (Some(Tok::Hex(lo)), Some(Tok::Hex(hi))) =
+                        (toks.get(i), toks.get(i + 1))
+                    {
+                        if lo.len() == hi.len() && (1..=4).contains(&lo.len()) {
+                            ranges.push((lo.clone(), hi.clone()));
+                        }
+                        i += 2;
+                    }
+                }
+                "begincidchar" => {
+                    while let (Some(Tok::Hex(code)), Some(Tok::Word(cid))) =
+                        (toks.get(i), toks.get(i + 1))
+                    {
+                        if let Ok(cid) = cid.parse() {
+                            cids.insert(be_code(code), cid);
+                        }
+                        i += 2;
+                    }
+                }
+                "begincidrange" => {
+                    while let (Some(Tok::Hex(lo)), Some(Tok::Hex(hi)), Some(Tok::Word(cid))) =
+                        (toks.get(i), toks.get(i + 1), toks.get(i + 2))
+                    {
+                        let (lo, hi) = (be_code(lo), be_code(hi));
+                        if let Ok(cid) = cid.parse::<u32>()
+                            && hi >= lo
+                            && hi - lo <= 0xFFFF
+                        {
+                            cids.extend((lo..=hi).map(|c| (c, cid.saturating_add(c - lo))));
+                        }
+                        i += 3;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !ranges.is_empty() {
+            self.codes = Codes::Ranges(ranges);
+        }
+        if !cids.is_empty() {
+            self.cids = Some(cids);
+        }
+    }
+
     /// Split a string operand into character codes.
     pub fn codes(&self, bytes: &[u8]) -> Vec<(u32, std::ops::Range<usize>)> {
-        if self.two_byte {
-            (0..bytes.len().div_ceil(2))
-                .map(|i| {
-                    let s = i * 2;
-                    let e = (s + 2).min(bytes.len());
-                    let code = bytes[s..e]
-                        .iter()
-                        .fold(0u32, |acc, b| (acc << 8) | *b as u32);
-                    (code, s..e)
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        while at < bytes.len() {
+            let rest = &bytes[at..];
+            let len = match &self.codes {
+                Codes::OneByte => 1,
+                Codes::TwoBytes => 2,
+                Codes::Ranges(ranges) => (1..=4)
+                    .find(|n| rest.len() >= *n && ranges.iter().any(|r| in_range(&rest[..*n], r)))
+                    .or_else(|| ranges.iter().map(|(lo, _)| lo.len()).min())
+                    .unwrap_or(1),
+            };
+            let end = (at + len).min(bytes.len());
+            out.push((be_code(&bytes[at..end]), at..end));
+            at = end;
+        }
+        out
+    }
+
+    /// The bytes that stand for a code.
+    pub fn bytes_of(&self, code: u32) -> Vec<u8> {
+        let all = code.to_be_bytes();
+        let len = match &self.codes {
+            Codes::OneByte => 1,
+            Codes::TwoBytes => 2,
+            Codes::Ranges(ranges) => (1..=4)
+                .find(|n| {
+                    code.checked_shr(8 * *n as u32).unwrap_or(0) == 0
+                        && ranges.iter().any(|r| in_range(&all[4 - n..], r))
                 })
-                .collect()
-        } else {
-            bytes
-                .iter()
-                .enumerate()
-                .map(|(i, b)| (*b as u32, i..i + 1))
-                .collect()
+                .unwrap_or(1),
+        };
+        all[4 - len..].to_vec()
+    }
+
+    pub fn is_two_byte(&self) -> bool {
+        matches!(self.codes, Codes::TwoBytes)
+    }
+
+    fn cid_of(&self, code: u32) -> u32 {
+        match &self.cids {
+            Some(cids) => cids.get(&code).copied().unwrap_or(0),
+            None => code,
         }
     }
 
     /// Advance width of a code, in text space per unit of font size.
     pub fn width(&self, code: u32) -> f64 {
         self.widths
-            .get(&code)
+            .get(&self.cid_of(code))
             .copied()
             .unwrap_or(self.default_width)
             * self.scale
@@ -253,16 +420,32 @@ impl FontInfo {
         if let Some(s) = self.to_unicode.get(&code) {
             return s.clone();
         }
-        if self.two_byte {
-            // Without a ToUnicode map, CIDs usually cannot be mapped; give the replacement char.
-            return "\u{FFFD}".into();
+        if let Some(s) = self.names.get(&code) {
+            return s.clone();
         }
-        let ch = self.encoding[(code & 0xFF) as usize];
+        if let Some(s) = self.cid_text.get(&self.cid_of(code)) {
+            return s.clone();
+        }
+        let ch = if self.unicode_codes {
+            char::from_u32(code).unwrap_or('\0')
+        } else {
+            self.encoding.get(code as usize).copied().unwrap_or('\0')
+        };
         if ch == '\0' {
-            String::new()
+            // Without a map, the text of a composite font cannot be told.
+            if self.composite {
+                "\u{FFFD}".into()
+            } else {
+                String::new()
+            }
         } else {
             ch.to_string()
         }
+    }
+
+    /// Whether [`FontInfo::decode`] gives the right text for sure.
+    pub fn is_certain(&self, code: u32) -> bool {
+        self.to_unicode.contains_key(&code) || !self.guessed.contains(&code)
     }
 
     /// A code that shows `c`, if the font certainly has the glyph.
@@ -275,7 +458,7 @@ impl FontInfo {
             .min();
         mapped.or_else(|| {
             let code = self.encoding.iter().position(|e| *e == c)? as u32;
-            let overridden = self.to_unicode.contains_key(&code);
+            let overridden = self.to_unicode.contains_key(&code) || self.guessed.contains(&code);
             (self.complete && !overridden && self.width(code) > 0.0).then_some(code)
         })
     }
@@ -288,6 +471,55 @@ impl FontInfo {
             .sum::<f64>()
             * size
     }
+}
+
+fn in_range(code: &[u8], (lo, hi): &(Vec<u8>, Vec<u8>)) -> bool {
+    code.len() == lo.len()
+        && code
+            .iter()
+            .zip(lo.iter().zip(hi))
+            .all(|(b, (lo, hi))| lo <= b && b <= hi)
+}
+
+/// The text for each CID of a TrueType or OpenType font, from its own character map.
+fn embedded_text(
+    doc: &Document,
+    cid: &Dictionary,
+    descriptor: &Dictionary,
+) -> HashMap<u32, String> {
+    let mut out = HashMap::new();
+    let file = [&b"FontFile2"[..], b"FontFile3"]
+        .into_iter()
+        .find_map(|key| get(doc, descriptor, key)?.as_stream().ok());
+    let Some(data) = file.map(stream_data) else {
+        return out;
+    };
+    let Ok(face) = ttf_parser::Face::parse(&data, 0) else {
+        return out;
+    };
+    let mut glyphs: HashMap<u16, char> = HashMap::new();
+    for table in face.tables().cmap.iter().flat_map(|c| c.subtables) {
+        if !table.is_unicode() {
+            continue;
+        }
+        table.codepoints(|c| {
+            if let (Some(ch), Some(glyph)) = (char::from_u32(c), table.glyph_index(c)) {
+                let known = glyphs.entry(glyph.0).or_insert(ch);
+                // Several characters may share a glyph; the lowest is the usual one.
+                *known = ch.min(*known);
+            }
+        });
+    }
+    if let Some(Object::Stream(s)) = get(doc, cid, b"CIDToGIDMap") {
+        for (cid, gid) in stream_data(s).as_chunks::<2>().0.iter().enumerate() {
+            if let Some(c) = glyphs.get(&u16::from_be_bytes(*gid)) {
+                out.insert(cid as u32, c.to_string());
+            }
+        }
+    } else {
+        out.extend(glyphs.iter().map(|(g, c)| (u32::from(*g), c.to_string())));
+    }
+    out
 }
 
 /// Encode text in WinAnsiEncoding. Returns the bytes and whether every char was representable.
@@ -354,79 +586,6 @@ fn win_ansi_table() -> [char; 256] {
         t[0x80 + i] = char::from_u32(*u).unwrap_or('\0');
     }
     t
-}
-
-fn glyph_name_to_char(name: &[u8]) -> Option<char> {
-    let n = std::str::from_utf8(name).ok()?;
-    if n.len() == 1 {
-        return n.chars().next();
-    }
-    if let Some(hex) = n.strip_prefix("uni").or_else(|| n.strip_prefix('u'))
-        && (4..=6).contains(&hex.len())
-        && let Some(c) = u32::from_str_radix(&hex[..hex.len().min(6)], 16)
-            .ok()
-            .and_then(char::from_u32)
-    {
-        return Some(c);
-    }
-    let c = match n {
-        "space" | "nbspace" => ' ',
-        "exclam" => '!',
-        "quotedbl" => '"',
-        "numbersign" => '#',
-        "dollar" => '$',
-        "percent" => '%',
-        "ampersand" => '&',
-        "quotesingle" => '\'',
-        "parenleft" => '(',
-        "parenright" => ')',
-        "asterisk" => '*',
-        "plus" => '+',
-        "comma" => ',',
-        "hyphen" | "minus" => '-',
-        "period" => '.',
-        "slash" => '/',
-        "zero" => '0',
-        "one" => '1',
-        "two" => '2',
-        "three" => '3',
-        "four" => '4',
-        "five" => '5',
-        "six" => '6',
-        "seven" => '7',
-        "eight" => '8',
-        "nine" => '9',
-        "colon" => ':',
-        "semicolon" => ';',
-        "less" => '<',
-        "equal" => '=',
-        "greater" => '>',
-        "question" => '?',
-        "at" => '@',
-        "bracketleft" => '[',
-        "backslash" => '\\',
-        "bracketright" => ']',
-        "asciicircum" => '^',
-        "underscore" => '_',
-        "grave" => '`',
-        "braceleft" => '{',
-        "bar" => '|',
-        "braceright" => '}',
-        "asciitilde" => '~',
-        "quoteleft" => '\u{2018}',
-        "quoteright" => '\u{2019}',
-        "quotedblleft" => '\u{201C}',
-        "quotedblright" => '\u{201D}',
-        "bullet" => '\u{2022}',
-        "endash" => '\u{2013}',
-        "emdash" => '\u{2014}',
-        "ellipsis" => '\u{2026}',
-        "Euro" => '\u{20AC}',
-        "fi" => '\u{FB01}',
-        "fl" => '\u{FB02}',
-        _ => return None,
-    };
-    Some(c)
 }
 
 fn load_to_unicode(doc: &Document, font: &Dictionary) -> HashMap<u32, String> {
@@ -625,6 +784,26 @@ mod tests {
         assert_eq!(m[&0x46], "c");
         assert_eq!(m[&0x50], "x");
         assert_eq!(m[&0x51], "😀");
+    }
+
+    #[test]
+    fn embedded_cmap() {
+        let mut f = FontInfo::cid(HashMap::from([(5, 250.0)]), 0.8, -0.2);
+        f.use_embedded_cmap(
+            b"/WMode 0 def 2 begincodespacerange <20> <7E> <8140> <9FFC> endcodespacerange \
+              1 begincidrange <41> <43> 5 endcidrange 1 begincidchar <8140> 9 endcidchar",
+        );
+        assert_eq!(
+            f.codes(b"A\x81\x40B"),
+            [(0x41, 0..1), (0x8140, 1..3), (0x42, 3..4)]
+        );
+        assert_eq!((f.width(0x41), f.width(0x42)), (0.25, 0.556));
+        assert_eq!(
+            (f.bytes_of(0x41), f.bytes_of(0x8140)),
+            (vec![0x41], vec![0x81, 0x40])
+        );
+        // Damaged input still advances.
+        assert_eq!(f.codes(b"\xFF\x81").len(), 2);
     }
 
     #[test]

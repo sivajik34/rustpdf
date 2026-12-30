@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 - 2026-12-30
+
+Every feature now runs over a large set of real PDFs, which uncovered the following.
+
+### Added
+- `PdfDocument::pages_with_unreadable_text`: pages where search may miss text. `rustpdf redact` warns about them.
+
+### Changed
+- Search treats straight and curly quotes, hyphens and dashes, and ligatures and their letters as equal.
+
+### Fixed
+- **Search and redaction missed text** that is rotated, spaced out with character spacing, or drawn with fonts that have their own character codes or no Unicode map. Redact again if this may apply to your files.
+- Vertical text was placed as if it were horizontal, so redacting by area missed it.
+- Merging lost pages or form fields of files that store these lists as separate objects.
+- Streams with an empty filter list were read as empty.
+- More glyph names are understood, for example of accented and Greek letters.
+
 ## 0.4.0 - 2026-12-30
 
 ### Added

@@ -238,6 +238,25 @@ pub(crate) fn unique_name(dict: &Dictionary, prefix: &str) -> String {
         .expect("unbounded iterator")
 }
 
+/// Whether all of a page's content is in the file and can be decompressed.
+pub(crate) fn content_intact(doc: &Document, page_id: ObjectId) -> bool {
+    let Some(contents) = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|p| p.get(b"Contents").ok())
+    else {
+        return true;
+    };
+    let items = match resolve(doc, contents) {
+        Object::Array(a) => a.as_slice(),
+        _ => std::slice::from_ref(contents),
+    };
+    items.iter().all(|item| match resolve(doc, item) {
+        Object::Stream(s) => !s.dict.has(b"Filter") || s.decompressed_content().is_ok(),
+        _ => false,
+    })
+}
+
 /// Return the raw content of a page (all content streams concatenated, decoded).
 pub(crate) fn page_content(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>> {
     let mut out = Vec::new();

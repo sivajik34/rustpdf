@@ -14,7 +14,7 @@ use crate::geometry::Matrix;
 use crate::objects::{owned_subdict, page_content, page_resources, stream_data, unique_name};
 use crate::redact::{Edit, drop_undrawn, rewrite_text, strip_hidden_text, strip_structure_text};
 use crate::release::{drawn_xobjects, release};
-use crate::text::{MAX_FORM_DEPTH, SearchOptions, collect_with_fonts, search};
+use crate::text::{MAX_FORM_DEPTH, SearchOptions, collect_glyphs, fold, search};
 
 /// What [`PdfDocument::replace_text`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,16 +74,15 @@ impl PdfDocument {
         for page_id in self.page_ids() {
             let content = page_content(&self.doc, page_id)?;
             let resources = page_resources(&self.doc, page_id);
-            let mut found = Vec::new();
-            collect_with_fonts(
+            let mut glyphs = Vec::new();
+            collect_glyphs(
                 &self.doc,
                 &content,
                 &resources,
                 Matrix::IDENTITY,
                 0,
-                &mut found,
+                &mut glyphs,
             );
-            let (glyphs, fonts): (Vec<_>, Vec<_>) = found.into_iter().unzip();
 
             let mut plan = Plan {
                 glyphs: HashMap::new(),
@@ -91,14 +90,17 @@ impl PdfDocument {
                 drawings: Vec::new(),
                 substitute: None,
             };
-            let visible = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
+            let visible = |s: &str| {
+                let chars = s.chars().flat_map(|c| fold(c, false));
+                chars.filter(|c| *c != ' ').count()
+            };
             for (text, idx) in search(&glyphs, find, opts) {
                 let Some(first) = idx.first() else { continue };
                 if visible(&text) != visible(find) {
                     report.skipped += 1;
                     continue;
                 }
-                let drawing = match fonts[*first].encode_text(replacement) {
+                let drawing = match glyphs[*first].font.encode_text(replacement) {
                     Some(operands) => Drawing::SameFont(operands),
                     None => {
                         if substitute.is_none() {
@@ -173,7 +175,7 @@ impl PdfDocument {
 }
 
 /// Apply the plan to one content stream. Visits glyphs in the same order as
-/// [`collect_with_fonts`]. Returns the new content and resources if changed.
+/// [`collect_glyphs`]. Returns the new content and resources if changed.
 fn replace_content(
     doc: &mut Document,
     content: &[u8],
@@ -320,8 +322,7 @@ impl FontInfo {
         let mut bytes = Vec::new();
         for c in text.chars() {
             match self.code_for(c) {
-                Some(code) if self.two_byte => bytes.extend((code as u16).to_be_bytes()),
-                Some(code) => bytes.push(code as u8),
+                Some(code) => bytes.extend(self.bytes_of(code)),
                 // Many fonts have no space; producers move the cursor instead.
                 None if c == ' ' => {
                     if !bytes.is_empty() {

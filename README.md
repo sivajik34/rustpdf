@@ -1,85 +1,129 @@
 # rustpdf
 
-**Fill forms, flatten them, redact for real, merge/split and stamp pages, encrypt, and apply PAdES digital signatures to existing PDFs, all in pure Rust.**
+[![crates.io](https://img.shields.io/crates/v/rustpdf.svg)](https://crates.io/crates/rustpdf)
+[![docs.rs](https://img.shields.io/docsrs/rustpdf)](https://docs.rs/rustpdf)
+[![CI](https://github.com/sivajik34/rustpdf/actions/workflows/ci.yml/badge.svg)](https://github.com/sivajik34/rustpdf/actions/workflows/ci.yml)
 
-Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.io/crates/lopdf)) and good PDF *generators* (`typst`, `printpdf`). The everyday business tasks that *modify* PDFs still push teams to call out to Python, Go or C++ tools (qpdf, pdfium, iText). These include filling in a tax form, removing personal data before sharing, merging a contract pack, and signing it. `rustpdf` handles those tasks with an ergonomic API on top of `lopdf`.
+**Redact PDFs so that the data is really gone. Also fill, sign, merge and edit them. In pure Rust, as a library and a command-line tool.**
 
-- 🦀 Pure Rust, `#![forbid(unsafe_code)]`, no C libraries, no subprocesses
-- 📝 **AcroForms**: list fields, fill text, checkboxes, radio groups, combo and list boxes, with appearance streams generated so values render in every viewer
-- 🧱 **Flattening**: bake field appearances into the page content and remove the fields
-- ⬛ **True redaction**: glyphs, images and annotations are *removed* from the file, not just covered
-- 🔎 **Text search and extraction** with glyph-level positions
-- 🔁 **Text replacement** in place, in the original font where possible
-- 📚 **Merge, split, extract, reorder, delete, rotate** pages, with form fields carried along
-- 🔖 **Bookmarks and metadata**: read, replace, and keep bookmarks when merging and splitting
-- 💧 **Stamps**: watermarks, headers, footers and page numbers
-- 🖼️ **Images**: turn JPEG and PNG files into a PDF, place them on pages, extract them
-- 📎 **Attachments**: add, read and remove embedded files
-- 🗜️ **Compression**: lossless by default, optionally shrinking images
-- 🔒 **Encryption**: password-protect output with AES-256 and set permissions
-- ✍️ **PAdES signatures** (`ETSI.CAdES.detached`): baseline B-B, B-T with your timestamp authority, visible or invisible, certification (DocMDP), multiple signatures via incremental updates
-- ✅ **Signature integrity checks**, cross-tested against OpenSSL's CMS implementation
+![Left: a black box drawn over a number, which copy and paste still reveals. Right: the same page redacted with rustpdf, where the number is gone.](docs/redaction.png)
 
-## Command line
+A black box drawn over text hides nothing: the text is still in the file, one copy and paste away. `rustpdf` removes it, together with the copies that PDFs keep elsewhere: in shared page elements, in image pixels, in the text for screen readers and in old revisions of the file.
 
-No Rust code needed. With a [Rust toolchain](https://rustup.rs) installed:
+## Try it
+
+With a [Rust toolchain](https://rustup.rs) installed:
 
 ```sh
 cargo install rustpdf
-
-rustpdf info   form.pdf
-rustpdf fill   form.pdf name="Jane Doe" agree=true -o filled.pdf --flatten
-rustpdf redact filled.pdf "123-45-6789" -o safe.pdf
-rustpdf merge  safe.pdf terms.pdf -o pack.pdf
-rustpdf stamp  pack.pdf "Page {page} of {pages}" --at bottom -o numbered.pdf
-RUSTPDF_NEW_PASSWORD=... rustpdf encrypt numbered.pdf -o protected.pdf
-
-rustpdf replace     offer.pdf "2025" "2026" -o new.pdf
-rustpdf from-images scan1.jpg scan2.png -o scans.pdf
-rustpdf compress    scans.pdf -o small.pdf
+rustpdf redact record.pdf "123-45-6789" "Jane Example" -o safe.pdf
 ```
 
-`rustpdf help` lists all commands: `info`, `text`, `fill`, `flatten`, `redact`, `merge`, `split`, `pages`, `rotate`, `crop`, `stamp`, `replace`, `from-images`, `add-image`, `images`, `attach`, `attachments`, `compress`, `encrypt`, `decrypt`, `sign` and `verify`.
+It tells you how many places it found, and warns you about pages with text that software cannot read, so you know where to look yourself.
 
-## Library
+The same tool does the other everyday jobs:
+
+```sh
+rustpdf fill     form.pdf name="Jane Doe" agree=true -o filled.pdf --flatten
+rustpdf merge    filled.pdf terms.pdf -o pack.pdf
+rustpdf replace  offer.pdf "2025" "2026" -o new.pdf
+rustpdf stamp    pack.pdf "Page {page} of {pages}" --at bottom -o numbered.pdf
+rustpdf compress scans.pdf --image-dpi 150 -o small.pdf
+rustpdf sign     pack.pdf --key key.pem --cert chain.pem -o signed.pdf
+RUSTPDF_NEW_PASSWORD=... rustpdf encrypt pack.pdf -o protected.pdf
+```
+
+`rustpdf help` lists all commands.
+
+## In your code
 
 ```toml
 [dependencies]
-rustpdf = "0.4"
+rustpdf = "0.5"
 ```
-
-## Quick tour
 
 ```rust
-use rustpdf::{FieldValue, PdfDocument, RedactionOptions, SearchOptions};
-use rustpdf::sign::{RsaSigner, SignOptions};
+use rustpdf::{PdfDocument, RedactionOptions, SearchOptions};
 
-let mut doc = PdfDocument::open("application.pdf")?;
+let mut doc = PdfDocument::open("record.pdf")?;
+let report = doc.redact_text("123-45-6789", &SearchOptions::default(), &RedactionOptions::default())?;
+println!("{} glyphs removed", report.glyphs_removed);
 
-// 1. Fill the form
-doc.fill_form([
-    ("applicant.name", FieldValue::from("Jane Doe")),
-    ("consent", true.into()),
-    ("country", "GB".into()),             // export value or label
-    ("languages", vec!["Rust", "Go"].into()),
-])?;
+// Text that looks normal but cannot be searched: check these pages by eye.
+println!("{:?}", doc.pages_with_unreadable_text()?);
 
-// 2. Flatten it, so nobody can edit the values
-doc.flatten_form()?;
-
-// 3. Permanently redact personal data
-doc.redact_text("123-45-6789", &SearchOptions::default(), &RedactionOptions::default())?;
 doc.remove_metadata()?;
-
-// 4. Sign it
-let signer = RsaSigner::from_pem(&std::fs::read_to_string("key.pem")?,
-                                 &std::fs::read_to_string("chain.pem")?)?;
-let signed = doc.save_signed(&signer, &SignOptions {
-    reason: Some("Application approved".into()),
-    ..Default::default()
-})?;
-std::fs::write("application-final.pdf", signed)?;
+doc.save("safe.pdf")?;
 ```
+
+| Task | |
+|---|---|
+| [Redact](#redaction) | text, areas, parts of images, annotations |
+| [Fill and flatten forms](#forms) | text, checkboxes, radio groups, lists |
+| [Sign and verify](#signatures) | PAdES B-B and B-T, visible or invisible, your own key store |
+| [Work with pages](#pages) | merge, split, reorder, rotate, crop |
+| [Replace text](#replacing-text) | in place, in the original font where possible |
+| [Images, attachments, file size](#images-attachments-and-file-size) | place, extract, attach, compress |
+| [Stamps, bookmarks, metadata](#stamps-bookmarks-and-metadata) | watermarks, page numbers |
+| [Encrypt](#encryption) | AES-256 |
+
+No C libraries, no subprocesses, no network access, `#![forbid(unsafe_code)]`.
+
+## How it is tested
+
+Besides its own tests, every feature runs over real PDFs from the test suites of other projects, many of them damaged on purpose. In the latest run (December 2026) with 1,048 files:
+
+- 1,004 could be opened. Of the others, 41 need a password and 3 are too damaged. None caused a crash or a hang.
+- One word was redacted in each of the 337 files that had a suitable one. PDFium, the engine in Chrome, was then used to look for it. It found the word in 2 results: a page that is damaged on purpose, which `rustpdf` warns about, and a test file filled with runs of the letter "a".
+- Of 51,808 words that PDFium reads, `rustpdf` finds 98.9%.
+
+[CI](.github/workflows/ci.yml) repeats this, without the PDFium comparison, on a part of these files. To run it on your own:
+
+```sh
+RUSTPDF_CORPUS=path/to/pdfs cargo test --release --test corpus -- --nocapture
+```
+
+No tool can promise that a redaction is complete. **Check the result before you share it.** If you find a file that goes wrong, please [open an issue](https://github.com/sivajik34/rustpdf/issues), but do not attach confidential files.
+
+## Is this the right tool?
+
+`rustpdf` changes existing PDFs. For other jobs, these are better choices:
+
+| You want to | Look at |
+|---|---|
+| create PDFs from scratch | [`typst`](https://crates.io/crates/typst), [`krilla`](https://crates.io/crates/krilla), [`printpdf`](https://crates.io/crates/printpdf) |
+| turn pages into images | [`pdfium-render`](https://crates.io/crates/pdfium-render) (C++ library), [`hayro`](https://crates.io/crates/hayro) |
+| extract text or Markdown at scale | [`pdf_oxide`](https://crates.io/crates/pdf_oxide), [`oxidize-pdf`](https://crates.io/crates/oxidize-pdf) |
+| redact in the browser | [`open-redact-pdf`](https://crates.io/crates/open-redact-pdf) |
+| work with raw PDF objects | [`lopdf`](https://crates.io/crates/lopdf), which `rustpdf` is built on |
+
+## Redaction
+
+```rust
+use rustpdf::{Rect, Redaction, RedactionOptions};
+
+// by area (PDF user space: points, origin bottom-left)
+doc.redact(&[Redaction::new(1, Rect::from_xywh(72.0, 690.0, 200.0, 16.0))], &RedactionOptions::default())?;
+
+// by text, or review matches first
+let matches = doc.find_text("Jane Doe", &SearchOptions::default().case_insensitive())?;
+let report = doc.redact_matches(&matches, &RedactionOptions { fill: Some([0.0, 0.0, 0.0]), ..Default::default() })?;
+println!("{report:?}"); // glyphs_removed, images_removed, images_redacted, annotations_removed, fields_removed
+```
+
+What redaction does:
+
+- **Text**: each glyph whose box falls inside an area is deleted from its `Tj`/`TJ`/`'`/`"` operator. The surviving glyphs keep their exact positions, so layout does not shift.
+- **Form XObjects**: their text is redacted recursively, on a private copy, so other pages sharing the XObject are not touched.
+- **Images**: the pixels inside an area are blanked, in the image and in its masks. This works for uncompressed, Flate, LZW, run-length, and gray or RGB JPEG images (JPEGs are re-encoded at quality 92). Images in other formats (CMYK JPEG, JPEG 2000, CCITT, JBIG2) and inline images are removed whole. Set `remove_whole_images: true` to always remove the whole image.
+- **Annotations**: annotations that overlap an area are removed. That includes form widgets, together with their field values and popups.
+- **Hidden copies**: text copies for screen readers (`/ActualText`, `/Alt`, `/E`) are removed from the changed page.
+- **Leftover objects**: replaced objects are pruned, and saving always rewrites the whole file. Earlier incremental revisions holding the original content are not carried over.
+- **Cover box**: an opaque box (configurable, or none) is painted over each area.
+
+Search treats straight and curly quotes, hyphens and dashes, and ligatures such as "ﬁ" as equal, and works on rotated text. It cannot find text in pictures (scans) or in fonts that do not say which characters they show; `pages_with_unreadable_text()` lists pages with the latter.
+
+Call `remove_metadata()` as well if titles or keywords could repeat redacted text. Bookmarks (see `bookmarks()` and `set_bookmarks()`), embedded files (see `attachments()` and `remove_attachments()`) and vector paths are not modified, so review those for sensitive content separately.
 
 ## Forms
 
@@ -110,31 +154,31 @@ This works for scripts written character by character, such as Greek, Cyrillic, 
 
 Filling a field removes XFA data, if present, so XFA-aware viewers don't show stale values.
 
-## Redaction
+## Signatures
 
 ```rust
-use rustpdf::{Rect, Redaction, RedactionOptions};
+use rustpdf::Rect;
+use rustpdf::sign::{CertificationLevel, SignOptions, SignatureAppearance, sign_pdf, verify_signatures};
 
-// by area (PDF user space: points, origin bottom-left)
-doc.redact(&[Redaction::new(1, Rect::from_xywh(72.0, 690.0, 200.0, 16.0))], &RedactionOptions::default())?;
+let signed = sign_pdf(&pdf_bytes, &signer, &SignOptions {
+    reason: Some("Contract approval".into()),
+    location: Some("London".into()),
+    appearance: Some(SignatureAppearance { page: 1, rect: Rect::from_xywh(350.0, 50.0, 200.0, 50.0), lines: None }),
+    certify: Some(CertificationLevel::FormFilling),   // optional author signature
+    ..Default::default()
+})?;
 
-// by text, or review matches first
-let matches = doc.find_text("Jane Doe", &SearchOptions::default().case_insensitive())?;
-let report = doc.redact_matches(&matches, &RedactionOptions { fill: Some([0.0, 0.0, 0.0]), ..Default::default() })?;
-println!("{report:?}"); // glyphs_removed, images_removed, images_redacted, annotations_removed, fields_removed
+for sig in verify_signatures(&signed)? {
+    println!("{}: intact={} signer={:?}", sig.field_name, sig.is_intact(), sig.signer);
+}
 ```
 
-What redaction does:
+- **Signature format**: signatures are appended as an incremental update, so existing signatures stay valid and documents can be counter-signed. The CMS is detached (`ETSI.CAdES.detached`), with SHA-256 and the `signing-certificate-v2` attribute, following the PAdES baseline structure.
+- **Bring your own key**: implement the `Signer` trait to use an HSM, a cloud KMS (AWS KMS, Azure Key Vault, GCP KMS) or a smart card. The built-in `RsaSigner` (feature `rsa-signer`, on by default) loads PKCS#8/PKCS#1 PEM or DER keys.
+- **Timestamps (B-T)**: pass any `TimestampAuthority`, including a closure. The crate builds the RFC 3161 request and parses the response, and you send the HTTP request with your own client. `rustpdf` has no network dependency.
+- **Verification scope**: `verify_signatures` checks **integrity**: the byte range digest, the CMS signature against the embedded certificate, and whether the signature covers the whole file. It does **not** decide **trust**: certificate chains, revocation and trust lists are out of scope. Use a dedicated validator (e.g. the EU DSS) for that.
 
-- **Text**: each glyph whose box falls inside an area is deleted from its `Tj`/`TJ`/`'`/`"` operator. The surviving glyphs keep their exact positions, so layout does not shift.
-- **Form XObjects**: their text is redacted recursively, on a private copy, so other pages sharing the XObject are not touched.
-- **Images**: the pixels inside an area are blanked, in the image and in its masks. This works for uncompressed, Flate, LZW, run-length, and gray or RGB JPEG images (JPEGs are re-encoded at quality 92). Images in other formats (CMYK JPEG, JPEG 2000, CCITT, JBIG2) and inline images are removed whole. Set `remove_whole_images: true` to always remove the whole image.
-- **Annotations**: annotations that overlap an area are removed. That includes form widgets, together with their field values and popups.
-- **Hidden copies**: text copies for screen readers (`/ActualText`, `/Alt`, `/E`) are removed from the changed page.
-- **Leftover objects**: replaced objects are pruned, and saving always rewrites the whole file. Earlier incremental revisions holding the original content are not carried over.
-- **Cover box**: an opaque box (configurable, or none) is painted over each area.
-
-Call `remove_metadata()` as well if titles or keywords could repeat redacted text. Bookmarks (see `bookmarks()` and `set_bookmarks()`), embedded files (see `attachments()` and `remove_attachments()`) and vector paths are not modified, so review those for sensitive content separately.
+> Note: whether a signature meets a legal or regulatory standard (eIDAS, ESIGN, ...) depends on your certificates, processes and jurisdiction, not only on the file format. Check with qualified specialists before relying on it for compliance.
 
 ## Pages
 
@@ -211,32 +255,6 @@ let doc = PdfDocument::open_with_password("protected.pdf", user_password)?;
 
 Files are encrypted with AES-256 (PDF 2.0, security handler revision 6). Permissions are a request that viewers follow voluntarily: anyone who can open the file can technically get around them. Encrypted files cannot be signed yet.
 
-## Signatures
-
-```rust
-use rustpdf::Rect;
-use rustpdf::sign::{CertificationLevel, SignOptions, SignatureAppearance, sign_pdf, verify_signatures};
-
-let signed = sign_pdf(&pdf_bytes, &signer, &SignOptions {
-    reason: Some("Contract approval".into()),
-    location: Some("London".into()),
-    appearance: Some(SignatureAppearance { page: 1, rect: Rect::from_xywh(350.0, 50.0, 200.0, 50.0), lines: None }),
-    certify: Some(CertificationLevel::FormFilling),   // optional author signature
-    ..Default::default()
-})?;
-
-for sig in verify_signatures(&signed)? {
-    println!("{}: intact={} signer={:?}", sig.field_name, sig.is_intact(), sig.signer);
-}
-```
-
-- **Signature format**: signatures are appended as an incremental update, so existing signatures stay valid and documents can be counter-signed. The CMS is detached (`ETSI.CAdES.detached`), with SHA-256 and the `signing-certificate-v2` attribute, following the PAdES baseline structure.
-- **Bring your own key**: implement the `Signer` trait to use an HSM, a cloud KMS (AWS KMS, Azure Key Vault, GCP KMS) or a smart card. The built-in `RsaSigner` (feature `rsa-signer`, on by default) loads PKCS#8/PKCS#1 PEM or DER keys.
-- **Timestamps (B-T)**: pass any `TimestampAuthority`, including a closure. The crate builds the RFC 3161 request and parses the response, and you send the HTTP request with your own client. `rustpdf` has no network dependency.
-- **Verification scope**: `verify_signatures` checks **integrity**: the byte range digest, the CMS signature against the embedded certificate, and whether the signature covers the whole file. It does **not** decide **trust**: certificate chains, revocation and trust lists are out of scope. Use a dedicated validator (e.g. the EU DSS) for that.
-
-> Note: whether a signature meets a legal or regulatory standard (eIDAS, ESIGN, ...) depends on your certificates, processes and jurisdiction, not only on the file format. Check with qualified specialists before relying on it for compliance.
-
 ## Examples
 
 ```sh
@@ -268,12 +286,14 @@ The key and certificate in `tests/fixtures` are **for tests only**. They are pub
 
 `rustpdf` is young. Known gaps:
 
-- **Fonts**: font metrics are approximate for non-embedded standard fonts other than Helvetica/Courier, which affects redaction box precision for Times or Symbol text. Simple-font `/Differences` glyph names are mapped for common Latin glyphs only.
-- **CID fonts**: CID-keyed fonts are assumed to use 2-byte codes (true for `Identity-H` and most CJK CMaps), and text search needs a `ToUnicode` map.
+- **Text without a character map**: some fonts, mostly Chinese, Japanese and Korean ones that are not embedded, do not say which characters they show. Search misses such text and `pages_with_unreadable_text()` reports it.
+- **Right-to-left text**: words in Arabic or Hebrew are found in most files, but not in all, and this is not reported.
+- **Positions**: glyph sizes are approximate for fonts that are not embedded, other than Helvetica and Courier. That affects redaction by area and the size of the black boxes.
+- **Damaged files**: files with a broken object index may open with missing content; such pages are reported as well.
 - **Encryption**: encrypted documents must be opened with a password (`open_with_password`). Output can be encrypted or signed, but not both.
 - **Partial image redaction**: CMYK JPEG, JPEG 2000, CCITT, JBIG2 and inline images touching a redaction area are removed whole.
 - **Algorithms**: the built-in signer is RSA only. ECDSA works through a custom `Signer`. Verification checks RSA signatures.
-- **Roadmap**: shaping for Arabic, Indic and other complex scripts, PAdES B-LT/B-LTA (DSS dictionary with OCSP/CRL), PKCS#12 loading, signing encrypted files.
+- **Roadmap**: ready-made downloads of the command-line tool, repairing damaged files, shaping for Arabic, Indic and other complex scripts, PAdES B-LT/B-LTA, PKCS#12 loading, signing encrypted files.
 
 Contributions are welcome. Please run `cargo fmt`, `cargo clippy --all-targets` and `cargo test` before opening a PR.
 

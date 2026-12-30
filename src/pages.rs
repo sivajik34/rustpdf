@@ -10,8 +10,8 @@ use crate::document::PdfDocument;
 use crate::error::{Error, Result};
 use crate::forms::{acroform, ensure_acroform, remove_widgets, terminal_fields};
 use crate::objects::{
-    as_dict, get, get_dict, inherited_page_attr, object_text, owned_subdict, pages_root_id,
-    text_string_obj,
+    as_dict, get, get_array, get_dict, inherited_page_attr, object_text, owned_subdict,
+    pages_root_id, text_string_obj,
 };
 use crate::outline::{append_outline, drop_outline_targets, inline_named_dests, source_outline};
 
@@ -191,7 +191,7 @@ impl PdfDocument {
         materialize_inherited(&mut src);
         // Named destinations are looked up in the catalog, which is not copied.
         inline_named_dests(&mut src);
-        materialize_inherited(&mut self.doc);
+        let mut pages: Vec<ObjectId> = self.doc.get_pages().into_values().collect();
         let start = self
             .doc
             .objects
@@ -264,22 +264,8 @@ impl PdfDocument {
             self.doc.version = src.version.clone();
         }
 
-        let root = pages_root_id(&self.doc)?;
-        for p in &src_pages {
-            self.doc.get_dictionary_mut(*p)?.set("Parent", root);
-        }
-        {
-            let r = self.doc.get_dictionary_mut(root)?;
-            let mut kids = r
-                .get(b"Kids")
-                .and_then(Object::as_array)
-                .cloned()
-                .unwrap_or_default();
-            kids.extend(src_pages.iter().map(|id| Object::Reference(*id)));
-            r.set("Kids", kids);
-            let count = r.get(b"Count").and_then(Object::as_i64).unwrap_or(0);
-            r.set("Count", count + src_pages.len() as i64);
-        }
+        pages.extend(src_pages);
+        self.set_page_tree(&pages)?;
 
         append_entries(&mut self.doc, src_files)?;
         if let Some(outline) = src_outline {
@@ -297,12 +283,11 @@ impl PdfDocument {
                     fonts.set(k.clone(), v.clone());
                 }
             }
-            let af = ensure_acroform(&mut self.doc)?;
-            let mut fields = af
-                .get(b"Fields")
-                .and_then(Object::as_array)
+            let mut fields = acroform(&self.doc)
+                .and_then(|af| get_array(&self.doc, af, b"Fields"))
                 .cloned()
                 .unwrap_or_default();
+            let af = ensure_acroform(&mut self.doc)?;
             fields.extend(src_fields.iter().map(|id| Object::Reference(*id)));
             af.set("Fields", fields);
             let mut dr = existing_dr;

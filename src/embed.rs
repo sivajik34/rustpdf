@@ -223,7 +223,7 @@ impl Encoder {
 
     /// Bytes per character.
     pub fn unit(&self) -> usize {
-        if self.info.two_byte { 2 } else { 1 }
+        if self.info.is_two_byte() { 2 } else { 1 }
     }
 }
 

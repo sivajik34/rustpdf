@@ -45,6 +45,7 @@ mod flatten;
 mod fonts;
 pub mod forms;
 mod geometry;
+mod glyphnames;
 mod image;
 mod metadata;
 mod objects;

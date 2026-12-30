@@ -1,15 +1,16 @@
 [package]
 name = "rustpdf"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
-description = "High-level, pure-Rust PDF form filling, flattening, true redaction, merging/splitting and PAdES digital signatures."
+description = "Redact PDFs so the data is really gone. Fill and flatten forms, sign (PAdES), merge, split, compress and edit PDF text, in pure Rust. Library and command-line tool."
 repository = "https://github.com/sivajik34/rustpdf"
 documentation = "https://docs.rs/rustpdf"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["pdf", "acroform", "redaction", "pades", "signature"]
-categories = ["encoding", "text-processing", "cryptography"]
+keywords = ["pdf", "redaction", "form", "sign", "merge"]
+categories = ["command-line-utilities", "text-processing", "cryptography", "encoding"]
+exclude = [".github", "docs"]
 
 [features]
 default = ["rsa-signer", "jpeg", "png"]
