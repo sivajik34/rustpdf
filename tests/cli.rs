@@ -159,6 +159,48 @@ fn signatures() {
 }
 
 #[test]
+fn editing_commands() {
+    let dir = Dir::new("editing");
+    dir.ok(&["replace", "five.pdf", "Page", "Sheet", "-o", "a.pdf"]);
+    assert!(dir.ok(&["text", "a.pdf"]).starts_with("Sheet 1\n"));
+    assert!(
+        dir.fails(&["replace", "five.pdf", "Pgae", "x", "-o", "b.pdf"])
+            .contains("not found")
+    );
+    dir.ok(&["crop", "five.pdf", "10,20,300,400", "-o", "c.pdf"]);
+    assert_eq!(dir.doc("c.pdf").crop_box(5).unwrap().height(), 400.0);
+    assert!(
+        dir.ok(&["compress", "form.pdf", "-o", "s.pdf"])
+            .contains("bytes")
+    );
+
+    std::fs::write(dir.0.join("note.txt"), "hello").unwrap();
+    dir.ok(&["attach", "five.pdf", "note.txt", "-o", "d.pdf"]);
+    assert!(
+        dir.ok(&["attachments", "d.pdf"])
+            .contains("note.txt (5 bytes)")
+    );
+}
+
+#[test]
+fn extracted_attachments_stay_in_the_directory() {
+    let dir = Dir::new("attachments");
+    let mut doc = dir.doc("five.pdf");
+    for name in ["../../evil.txt", "C:\\x\\evil.txt", ".."] {
+        let file = rustpdf::Attachment::new(name, name);
+        doc.add_attachment(&file).unwrap();
+    }
+    doc.save(dir.0.join("evil.pdf")).unwrap();
+    dir.ok(&["attachments", "evil.pdf", "-o", "out"]);
+    let mut names: Vec<_> = std::fs::read_dir(dir.0.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["2-evil.txt", "attachment", "evil.txt"]);
+}
+
+#[test]
 fn usage_errors() {
     let dir = Dir::new("usage");
     assert!(dir.fails(&[]).contains("USAGE"));

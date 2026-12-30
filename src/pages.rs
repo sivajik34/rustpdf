@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 
 use lopdf::{Document, Object, ObjectId};
 
+use crate::attachments::{append_entries, entries};
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
 use crate::forms::{acroform, ensure_acroform, remove_widgets, terminal_fields};
@@ -54,6 +55,30 @@ impl PdfDocument {
         }
     }
 
+    /// Make `pages` the document's pages, in a flat page tree.
+    pub(crate) fn set_page_tree(&mut self, pages: &[ObjectId]) -> Result<()> {
+        materialize_inherited(&mut self.doc);
+        let root = pages_root_id(&self.doc)?;
+        for id in pages {
+            self.doc.get_dictionary_mut(*id)?.set("Parent", root);
+        }
+        {
+            let r = self.doc.get_dictionary_mut(root)?;
+            r.set(
+                "Kids",
+                pages
+                    .iter()
+                    .map(|id| Object::Reference(*id))
+                    .collect::<Vec<_>>(),
+            );
+            r.set("Count", pages.len() as i64);
+            for key in INHERITABLE {
+                r.remove(key);
+            }
+        }
+        Ok(())
+    }
+
     /// Replace the page list with `order` (1-based numbers; duplicates are ignored).
     /// Pages not listed are removed, with their form fields and bookmarks; links to them become null.
     fn set_page_order(&mut self, order: &[u32]) -> Result<()> {
@@ -81,24 +106,7 @@ impl PdfDocument {
             .filter(|w| !kept_annots.contains(w))
             .collect();
 
-        materialize_inherited(&mut self.doc);
-        let root = pages_root_id(&self.doc)?;
-        for id in &keep {
-            self.doc.get_dictionary_mut(*id)?.set("Parent", root);
-        }
-        {
-            let r = self.doc.get_dictionary_mut(root)?;
-            r.set(
-                "Kids",
-                keep.iter()
-                    .map(|id| Object::Reference(*id))
-                    .collect::<Vec<_>>(),
-            );
-            r.set("Count", keep.len() as i64);
-            for key in INHERITABLE {
-                r.remove(key);
-            }
-        }
+        self.set_page_tree(&keep)?;
         if !orphan_widgets.is_empty() {
             remove_widgets(&mut self.doc, &orphan_widgets)?;
         }
@@ -177,7 +185,7 @@ impl PdfDocument {
 
     /// Append all pages of `other` to this document. Form fields are merged;
     /// top-level fields whose names collide are renamed (`name_2`, `name_3`, ...)
-    /// so they keep separate values. Bookmarks of `other` are added after the existing ones.
+    /// so they keep separate values. Bookmarks and attachments of `other` are added after the existing ones.
     pub fn append(&mut self, other: &PdfDocument) -> Result<()> {
         let mut src = other.doc.clone();
         materialize_inherited(&mut src);
@@ -196,6 +204,7 @@ impl PdfDocument {
         src.renumber_objects_with(start);
         let src_pages: Vec<ObjectId> = src.get_pages().into_values().collect();
         let src_outline = source_outline(&src);
+        let src_files = entries(&src);
 
         // Form data of the source.
         let src_fields: Vec<ObjectId> = acroform(&src)
@@ -272,6 +281,7 @@ impl PdfDocument {
             r.set("Count", count + src_pages.len() as i64);
         }
 
+        append_entries(&mut self.doc, src_files)?;
         if let Some(outline) = src_outline {
             append_outline(&mut self.doc, outline)?;
         }

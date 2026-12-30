@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 - 2026-12-30
+
+### Added
+- `PdfDocument::replace_text`: replace text in place.
+- Images: `from_images`, `draw_image` and `page_images`, for JPEG and PNG (feature `png`, on by default).
+- Attachments: `attachments`, `add_attachment` and `remove_attachments`. Merging keeps attachments.
+- `PdfDocument::to_bytes_optimized`: smaller files, lossless by default.
+- `insert_blank_page`, `crop_box` and `set_crop_box`.
+- Commands `replace`, `crop`, `from-images`, `add-image`, `images`, `attach`, `attachments` and `compress`.
+
+### Fixed
+- **Redaction could leave removed content in the file.** Files redacted with 0.3.0 or earlier may be affected; redact the originals again if they were tagged, or had resources shared between pages:
+  - text copies for screen readers (`/ActualText`, `/Alt`, `/E`) were kept;
+  - images and form XObjects stayed in the file, undrawn, if their resource dictionary was inherited or shared with another page.
+
 ## 0.3.0 - 2026-12-25
 
 ### Added

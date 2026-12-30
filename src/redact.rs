@@ -27,8 +27,10 @@ use crate::error::{Error, Result};
 use crate::geometry::{Matrix, Rect};
 use crate::image::{ImageRedaction, add_image, redact_image};
 use crate::objects::{
-    fmt_num, owned_subdict, page_content, page_resources, rect_of, stream_data, unique_name,
+    as_dict, fmt_num, owned_subdict, page_content, page_resources, rect_of, stream_data,
+    unique_name,
 };
+use crate::release::{drawn_xobjects, release};
 use crate::text::{SearchOptions, TextMatch};
 
 /// An area to redact on one page.
@@ -101,8 +103,10 @@ impl PdfDocument {
         }
         let mut report = RedactionReport::default();
         let mut removed_widgets = HashSet::new();
+        let mut replaced = HashSet::new();
         for (page, regions) in by_page {
             let page_id = self.page_id(page)?;
+            replaced.extend(drawn_xobjects(&self.doc, page_id));
             self.redact_page(page_id, &regions, opts, &mut report, &mut removed_widgets)?;
         }
         if !removed_widgets.is_empty() {
@@ -111,6 +115,7 @@ impl PdfDocument {
         if report != RedactionReport::default() {
             // XFA data duplicates field values; drop it so it cannot leak them.
             crate::forms::remove_xfa(&mut self.doc);
+            release(&mut self.doc, &replaced);
         }
         self.doc.prune_objects();
         Ok(report)
@@ -229,6 +234,7 @@ impl PdfDocument {
             }
         }
         report.annotations_removed += remove.len();
+        strip_structure_text(&mut self.doc, page_id);
 
         let page = self.doc.get_dictionary_mut(page_id)?;
         page.set("Contents", stream_id);
@@ -285,14 +291,19 @@ fn redact_content(
                 glyphs,
                 font_size,
                 h_scale,
+                ..
             } => {
                 let hits: Vec<bool> = glyphs.iter().map(|g| glyph_hit(&g.bbox, regions)).collect();
                 let n = hits.iter().filter(|h| **h).count();
                 if n > 0 {
                     report.glyphs_removed += n;
+                    let edits: Vec<Edit> = hits
+                        .iter()
+                        .map(|hit| if *hit { Edit::Blank } else { Edit::Keep })
+                        .collect();
                     replace.insert(
                         ev.op,
-                        rewrite_text(&ops[ev.op], &glyphs, &hits, font_size, h_scale),
+                        rewrite_text(&ops[ev.op], &glyphs, &edits, font_size, h_scale),
                     );
                 }
             }
@@ -418,24 +429,11 @@ fn redact_content(
         }
     }
 
-    // Drop XObjects that are no longer drawn, so their data leaves the file.
+    strip_hidden_text(doc, &mut new_ops, &mut resources);
+
     if !touched_names.is_empty() {
-        let still_used: HashSet<Vec<u8>> = new_ops
-            .iter()
-            .filter(|o| o.operator == "Do")
-            .filter_map(|o| {
-                o.operands
-                    .first()
-                    .and_then(|n| n.as_name().ok())
-                    .map(<[u8]>::to_vec)
-            })
-            .collect();
         let xo = xobjects.get_or_insert_with(|| owned_subdict(doc, &resources, b"XObject"));
-        for name in touched_names {
-            if !still_used.contains(&name) {
-                xo.remove(&name);
-            }
-        }
+        drop_undrawn(xo, touched_names, &new_ops);
     }
     if let Some(xo) = xobjects {
         resources.set("XObject", xo);
@@ -445,6 +443,24 @@ fn redact_content(
     }
     .encode()?;
     Ok((encoded, resources, true))
+}
+
+/// Remove those of `names` that are no longer drawn, so their data leaves the file.
+pub(crate) fn drop_undrawn(
+    xobjects: &mut lopdf::Dictionary,
+    names: impl IntoIterator<Item = Vec<u8>>,
+    ops: &[Operation],
+) {
+    let drawn: HashSet<&[u8]> = ops
+        .iter()
+        .filter(|o| o.operator == "Do")
+        .filter_map(|o| o.operands.first()?.as_name().ok())
+        .collect();
+    for name in names {
+        if !drawn.contains(name.as_slice()) {
+            xobjects.remove(&name);
+        }
+    }
 }
 
 fn push_adjust(arr: &mut Vec<Object>, k: f64) {
@@ -460,12 +476,77 @@ fn push_adjust(arr: &mut Vec<Object>, k: f64) {
     arr.push(Object::Real(k));
 }
 
-/// Rebuild a text-showing operation without the hit glyphs, keeping the
-/// remaining glyphs at their original positions.
-fn rewrite_text(
+/// What happens to a glyph in [`rewrite_text`].
+pub(crate) enum Edit {
+    Keep,
+    /// Remove the glyph, leaving a gap: what follows keeps its position.
+    Blank,
+    /// Remove the glyph and close the gap.
+    Drop,
+    /// Show these `TJ` operands instead; what follows moves along.
+    Insert(Vec<Object>),
+    /// Run these operations instead; what follows moves along.
+    InsertOps(Vec<Operation>),
+}
+
+/// Marked content and structure elements can carry a copy of the text for
+/// screen readers and copy & paste.
+const HIDDEN_TEXT: [&[u8]; 3] = [b"ActualText", b"Alt", b"E"];
+
+pub(crate) fn has_hidden_text(d: &lopdf::Dictionary) -> bool {
+    HIDDEN_TEXT.iter().any(|k| d.has(k))
+}
+
+/// Remove text copies from the marked content of a changed content stream.
+pub(crate) fn strip_hidden_text(
+    doc: &Document,
+    ops: &mut [Operation],
+    resources: &mut lopdf::Dictionary,
+) {
+    let mut properties = owned_subdict(doc, resources, b"Properties");
+    let mut changed = false;
+    for (_, entry) in properties.iter_mut() {
+        if let Some(d) = as_dict(doc, entry).filter(|d| has_hidden_text(d)) {
+            let mut d = d.clone();
+            HIDDEN_TEXT.iter().for_each(|k| drop(d.remove(k)));
+            *entry = Object::Dictionary(d);
+            changed = true;
+        }
+    }
+    if changed {
+        resources.set("Properties", properties);
+    }
+    for op in ops
+        .iter_mut()
+        .filter(|o| matches!(o.operator.as_str(), "BDC" | "DP"))
+    {
+        if let Some(Object::Dictionary(d)) = op.operands.get_mut(1) {
+            HIDDEN_TEXT.iter().for_each(|k| drop(d.remove(k)));
+        }
+    }
+}
+
+/// Remove text copies from the structure elements of a changed page, and from
+/// those that do not say which page they belong to.
+pub(crate) fn strip_structure_text(doc: &mut Document, page_id: ObjectId) {
+    for object in doc.objects.values_mut() {
+        if let Object::Dictionary(d) = object
+            && d.has(b"S")
+            && d.has(b"P")
+            && d.get(b"Pg")
+                .and_then(Object::as_reference)
+                .map_or(true, |p| p == page_id)
+        {
+            HIDDEN_TEXT.iter().for_each(|k| drop(d.remove(k)));
+        }
+    }
+}
+
+/// Rebuild a text-showing operation with some glyphs removed or replaced.
+pub(crate) fn rewrite_text(
     op: &Operation,
     glyphs: &[Glyph],
-    hits: &[bool],
+    edits: &[Edit],
     font_size: f64,
     h_scale: f64,
 ) -> Vec<Operation> {
@@ -475,37 +556,6 @@ fn rewrite_text(
         _ => Vec::new(),
     };
     let scale = font_size * h_scale;
-    let mut arr = Vec::new();
-    let mut gi = 0;
-    for (ei, el) in elems.iter().enumerate() {
-        match resolve_string(el) {
-            Some((bytes, fmt)) => {
-                let mut cur = Vec::new();
-                while gi < glyphs.len() && glyphs[gi].elem == ei {
-                    let g = &glyphs[gi];
-                    if hits[gi] {
-                        if !cur.is_empty() {
-                            arr.push(Object::String(std::mem::take(&mut cur), fmt));
-                        }
-                        if scale != 0.0 {
-                            push_adjust(&mut arr, -g.advance * 1000.0 / scale);
-                        }
-                    } else {
-                        cur.extend_from_slice(&bytes[g.bytes.clone()]);
-                    }
-                    gi += 1;
-                }
-                if !cur.is_empty() {
-                    arr.push(Object::String(cur, fmt));
-                }
-            }
-            None => {
-                if let Some(v) = crate::objects::num(el) {
-                    push_adjust(&mut arr, v);
-                }
-            }
-        }
-    }
     let mut out = Vec::new();
     match op.operator.as_str() {
         "'" => out.push(Operation::new("T*", vec![])),
@@ -521,6 +571,47 @@ fn rewrite_text(
             out.push(Operation::new("T*", vec![]));
         }
         _ => {}
+    }
+    let mut arr = Vec::new();
+    let mut gi = 0;
+    for (ei, el) in elems.iter().enumerate() {
+        match resolve_string(el) {
+            Some((bytes, fmt)) => {
+                let mut cur = Vec::new();
+                while gi < glyphs.len() && glyphs[gi].elem == ei {
+                    let g = &glyphs[gi];
+                    if !matches!(edits[gi], Edit::Keep) && !cur.is_empty() {
+                        arr.push(Object::String(std::mem::take(&mut cur), fmt));
+                    }
+                    match &edits[gi] {
+                        Edit::Keep => cur.extend_from_slice(&bytes[g.bytes.clone()]),
+                        Edit::Blank if scale != 0.0 => {
+                            push_adjust(&mut arr, -g.advance * 1000.0 / scale);
+                        }
+                        Edit::Blank | Edit::Drop => {}
+                        Edit::Insert(operands) => arr.extend(operands.iter().cloned()),
+                        Edit::InsertOps(ops) => {
+                            if !arr.is_empty() {
+                                let shown = Object::Array(std::mem::take(&mut arr));
+                                out.push(Operation::new("TJ", vec![shown]));
+                            }
+                            out.extend(ops.iter().cloned());
+                        }
+                    }
+                    gi += 1;
+                }
+                if !cur.is_empty() {
+                    arr.push(Object::String(cur, fmt));
+                }
+            }
+            None => {
+                // Kerning within replaced text goes with it.
+                let replaced = matches!(edits.get(gi), Some(Edit::Drop));
+                if let Some(v) = crate::objects::num(el).filter(|_| !replaced) {
+                    push_adjust(&mut arr, v);
+                }
+            }
+        }
     }
     out.push(Operation::new("TJ", vec![Object::Array(arr)]));
     out

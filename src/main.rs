@@ -5,8 +5,8 @@ use std::process::ExitCode;
 
 use rustpdf::sign::verify_signatures;
 use rustpdf::{
-    EncryptOptions, FieldKind, FieldValue, Font, PdfDocument, RedactionOptions, SearchOptions,
-    StampPosition, TextStamp,
+    Attachment, EncryptOptions, FieldKind, FieldValue, Font, Image, ImageQuality, OptimizeOptions,
+    PdfDocument, Rect, RedactionOptions, SearchOptions, StampPosition, TextStamp,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -23,16 +23,29 @@ USAGE:
                                                Remove text for good; also removes metadata.
                                                Use --padding 3 or so for scans, where the
                                                text layer may not match the picture exactly
+  rustpdf replace <in.pdf> <old> <new> -o <out.pdf> [--ignore-case] [--font <file.ttf>]
+                                               Replace text in place (not for hiding secrets)
   rustpdf merge   <in.pdf>... -o <out.pdf>
   rustpdf split   <in.pdf> -o <prefix> [--every <n>]
                                                Write <prefix>1.pdf, <prefix>2.pdf, ...
   rustpdf pages   <in.pdf> --pages 3,1-2 -o <out.pdf>
                                                Keep these pages, in this order
   rustpdf rotate  <in.pdf> <degrees> -o <out.pdf> [--pages ...]
+  rustpdf crop    <in.pdf> <x,y,width,height> -o <out.pdf> [--pages ...]
+                                               In points from the bottom left; only hides the rest
   rustpdf stamp   <in.pdf> <text> -o <out.pdf> [--at <position>] [--pages ...] [--font <file.ttf>]
                                                {page} and {pages} are filled in. Positions:
                                                watermark (default), top-left, top, top-right,
                                                center, bottom-left, bottom, bottom-right
+  rustpdf from-images <image>... -o <out.pdf> [--dpi <n>]
+                                               One page per JPEG or PNG; default 150 dpi
+  rustpdf add-image <in.pdf> <image> --area <x,y,width,height> -o <out.pdf> [--pages ...]
+  rustpdf images  <in.pdf> -o <prefix> [--pages ...]
+                                               Extract images to <prefix>1.jpg, <prefix>2.png, ...
+  rustpdf attach  <in.pdf> <file>... -o <out.pdf>
+  rustpdf attachments <in.pdf> [-o <directory>]  List or extract attached files
+  rustpdf compress <in.pdf> -o <out.pdf> [--image-dpi <n>] [--quality <1-100>]
+                                               Lossless, unless one of the options is given
   rustpdf encrypt <in.pdf> -o <out.pdf>        Password from RUSTPDF_NEW_PASSWORD
   rustpdf decrypt <in.pdf> -o <out.pdf>
   rustpdf sign    <in.pdf> --key <key.pem> --cert <chain.pem> -o <out.pdf> [--reason <text>]
@@ -371,6 +384,142 @@ fn verify(args: &Args) -> Result<String> {
     }
 }
 
+fn number(args: &Args, name: &str) -> Result<Option<f64>> {
+    args.get(name)
+        .map(|v| {
+            v.parse()
+                .map_err(|_| format!("`{name}` needs a number, got `{v}`").into())
+        })
+        .transpose()
+}
+
+/// Parse `x,y,width,height`.
+fn parse_area(text: &str) -> Result<Rect> {
+    let numbers: Option<Vec<f64>> = text.split(',').map(|n| n.trim().parse().ok()).collect();
+    match numbers.as_deref() {
+        Some(&[x, y, w, h]) if w > 0.0 && h > 0.0 => Ok(Rect::from_xywh(x, y, w, h)),
+        _ => Err(format!("expected x,y,width,height, got `{text}`").into()),
+    }
+}
+
+fn load_image(path: &str) -> Result<Image> {
+    Image::open(path).map_err(|e| format!("{path}: {e}").into())
+}
+
+fn replace(args: &Args) -> Result<String> {
+    let [input, old, new] = args.exactly("an input file, the old and the new text")?;
+    let output = args.require("-o")?;
+    let mut doc = open(input)?;
+    set_font(&mut doc, args)?;
+    let search = SearchOptions {
+        case_insensitive: args.get("--ignore-case").is_some(),
+        ..Default::default()
+    };
+    let report = doc.replace_text(old, new, &search)?;
+    if report.replaced == 0 {
+        return Err(format!("`{old}` was not found; nothing was written").into());
+    }
+    let mut out = format!("replaced {} occurrence(s)\n", report.replaced);
+    if report.substituted > 0 {
+        out += &format!(
+            "{} of them in a different font, because the original lacks some characters\n",
+            report.substituted
+        );
+    }
+    Ok(out + &save(&mut doc, output)?)
+}
+
+fn images(args: &Args) -> Result<String> {
+    let [input] = args.exactly("one input file")?;
+    let prefix = args.require("-o")?;
+    let doc = open(input)?;
+    let mut out = String::new();
+    let mut count = 0;
+    for page in args.pages(&doc)? {
+        for image in doc.page_images(page)? {
+            count += 1;
+            let path = format!("{prefix}{count}.{}", image.format.extension());
+            write(&path, &image.data)?;
+            out += &format!("page {page}: {path} ({}x{})\n", image.width, image.height);
+        }
+    }
+    if count == 0 {
+        out += "no images found\n";
+    }
+    Ok(out)
+}
+
+/// A file name from inside a PDF, made safe to create in a directory.
+fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches(['.', ' ']);
+    if clean.is_empty() {
+        "attachment".into()
+    } else {
+        clean.into()
+    }
+}
+
+fn attachments(args: &Args) -> Result<String> {
+    let [input] = args.exactly("one input file")?;
+    let files = open(input)?.attachments();
+    let mut out = String::new();
+    for file in &files {
+        let Some(dir) = args.get("-o") else {
+            out += &format!("{} ({} bytes)\n", file.name, file.data.len());
+            continue;
+        };
+        std::fs::create_dir_all(dir)?;
+        let name = safe_name(&file.name);
+        // Never overwrite: the names come from the PDF.
+        let mut path = std::path::Path::new(dir).join(&name);
+        let mut i = 2;
+        loop {
+            match std::fs::File::create_new(&path) {
+                Ok(mut f) => break f.write_all(&file.data)?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    path = std::path::Path::new(dir).join(format!("{i}-{name}"));
+                    i += 1;
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+            }
+        }
+        out += &format!("wrote {}\n", path.display());
+    }
+    if files.is_empty() {
+        out += "no attachments\n";
+    }
+    Ok(out)
+}
+
+fn compress(args: &Args) -> Result<String> {
+    let [input] = args.exactly("one input file")?;
+    let output = args.require("-o")?;
+    let (dpi, quality) = (number(args, "--image-dpi")?, number(args, "--quality")?);
+    let mut opts = OptimizeOptions::default();
+    if dpi.is_some() || quality.is_some() {
+        let default = ImageQuality::default();
+        opts.images = Some(ImageQuality {
+            max_dpi: dpi.unwrap_or(default.max_dpi),
+            jpeg_quality: quality.map_or(default.jpeg_quality, |q| q as u8),
+        });
+    }
+    let before = read(input)?.len();
+    let bytes = open(input)?.to_bytes_optimized(&opts)?;
+    let done = write(output, &bytes)?;
+    Ok(format!("{before} -> {} bytes\n{done}", bytes.len()))
+}
+
 /// Run a command and return what to print.
 fn run(command: &str, rest: &[String]) -> Result<String> {
     let parse = |allowed: &[&str]| Args::parse(rest, allowed);
@@ -395,6 +544,47 @@ fn run(command: &str, rest: &[String]) -> Result<String> {
             save(&mut doc, output)
         }
         "redact" => redact(&parse(&["-o", "--ignore-case", "--padding"])?),
+        "replace" => replace(&parse(&["-o", "--ignore-case", "--font"])?),
+        "crop" => {
+            let args = parse(&["-o", "--pages"])?;
+            let [input, area] = args.exactly("an input file and x,y,width,height")?;
+            let output = args.require("-o")?;
+            let mut doc = open(input)?;
+            let pages = args.pages(&doc)?;
+            doc.set_crop_box(&pages, parse_area(area)?)?;
+            save(&mut doc, output)
+        }
+        "from-images" => {
+            let args = parse(&["-o", "--dpi"])?;
+            let output = args.require("-o")?;
+            let images: Result<Vec<Image>> =
+                args.positional.iter().map(|p| load_image(p)).collect();
+            let dpi = number(&args, "--dpi")?.unwrap_or(150.0);
+            save(&mut PdfDocument::from_images(&images?, dpi)?, output)
+        }
+        "add-image" => {
+            let args = parse(&["-o", "--pages", "--area"])?;
+            let [input, image] = args.exactly("an input file and an image")?;
+            let output = args.require("-o")?;
+            let area = parse_area(args.require("--area")?)?;
+            let mut doc = open(input)?;
+            let pages = args.pages(&doc)?;
+            doc.draw_image(&pages, &load_image(image)?, area)?;
+            save(&mut doc, output)
+        }
+        "images" => images(&parse(&["-o", "--pages"])?),
+        "attach" => {
+            let args = parse(&["-o"])?;
+            let (input, files) = args.input_and_rest("an input file and files to attach")?;
+            let output = args.require("-o")?;
+            let mut doc = open(input)?;
+            for file in files {
+                doc.add_attachment(&Attachment::new(safe_name(file), read(file)?))?;
+            }
+            save(&mut doc, output)
+        }
+        "attachments" => attachments(&parse(&["-o"])?),
+        "compress" => compress(&parse(&["-o", "--image-dpi", "--quality"])?),
         "merge" => {
             let args = parse(&["-o"])?;
             let output = args.require("-o")?;

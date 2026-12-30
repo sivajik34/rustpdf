@@ -74,14 +74,19 @@ impl TextStamp {
 }
 
 impl PdfDocument {
-    /// The visible area of a page and the matrix from the page as displayed
-    /// (origin bottom-left, after `/Rotate`) to PDF user space.
-    fn displayed_page(&self, page_id: lopdf::ObjectId) -> (f64, f64, Matrix) {
+    /// The CropBox, limited to the MediaBox.
+    pub(crate) fn visible_box(&self, page_id: lopdf::ObjectId) -> Rect {
         let media = page_media_box(&self.doc, page_id);
-        let b: Rect = inherited_page_attr(&self.doc, page_id, b"CropBox")
+        inherited_page_attr(&self.doc, page_id, b"CropBox")
             .and_then(|o| rect_of(&self.doc, &o))
             .and_then(|c| c.intersection(&media))
-            .unwrap_or(media);
+            .unwrap_or(media)
+    }
+
+    /// The visible area of a page and the matrix from the page as displayed
+    /// (origin bottom-left, after `/Rotate`) to PDF user space.
+    pub(crate) fn displayed_page(&self, page_id: lopdf::ObjectId) -> (f64, f64, Matrix) {
+        let b = self.visible_box(page_id);
         let rotate = inherited_page_attr(&self.doc, page_id, b"Rotate")
             .and_then(|o| resolve(&self.doc, &o).as_i64().ok())
             .unwrap_or(0)

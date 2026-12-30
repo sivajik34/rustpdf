@@ -22,6 +22,8 @@ pub(crate) struct FontInfo {
     scale: f64,
     to_unicode: HashMap<u32, String>,
     encoding: Box<[char; 256]>,
+    /// The font has the glyphs that `encoding` promises (it is not a subset).
+    complete: bool,
     /// Ascent and descent in text space per unit of font size (e.g. 0.8 and -0.2).
     pub ascent: f64,
     pub descent: f64,
@@ -41,6 +43,7 @@ impl FontInfo {
             scale: 0.001,
             to_unicode: HashMap::new(),
             encoding: Box::new(win_ansi_table()),
+            complete: true,
             ascent: 0.718,
             descent: -0.207,
         }
@@ -103,6 +106,10 @@ impl FontInfo {
             _ => {}
         }
         info.encoding = Box::new(enc);
+        let is_subset = base_font.as_bytes().get(6) == Some(&b'+');
+        info.complete = !is_subset
+            && subtype != b"Type3"
+            && !(base_font.contains("Symbol") || base_font.contains("Dingbats"));
 
         // Widths
         let first = get_num(doc, font, b"FirstChar").unwrap_or(0.0) as u32;
@@ -149,6 +156,7 @@ impl FontInfo {
             scale: 0.001,
             to_unicode: load_to_unicode(doc, font),
             encoding: Box::new(latin1_table()),
+            complete: false,
             ascent: 0.88,
             descent: -0.12,
         };
@@ -255,6 +263,21 @@ impl FontInfo {
         } else {
             ch.to_string()
         }
+    }
+
+    /// A code that shows `c`, if the font certainly has the glyph.
+    pub fn code_for(&self, c: char) -> Option<u32> {
+        let mapped = self
+            .to_unicode
+            .iter()
+            .filter(|(code, s)| s.chars().eq([c]) && self.width(**code) > 0.0)
+            .map(|(code, _)| *code)
+            .min();
+        mapped.or_else(|| {
+            let code = self.encoding.iter().position(|e| *e == c)? as u32;
+            let overridden = self.to_unicode.contains_key(&code);
+            (self.complete && !overridden && self.width(code) > 0.0).then_some(code)
+        })
     }
 
     /// Width of an encoded string at `size` points.

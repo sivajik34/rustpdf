@@ -1,11 +1,14 @@
 //! Text extraction with glyph positions, and text search.
 
+use std::rc::Rc;
+
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document};
 
 use crate::content::{EventKind, analyze, lookup_xobject};
 use crate::document::PdfDocument;
 use crate::error::Result;
+use crate::fonts::FontInfo;
 use crate::geometry::{Matrix, Rect};
 use crate::objects::{page_content, page_resources, stream_data};
 
@@ -50,7 +53,7 @@ pub struct TextMatch {
     pub rects: Vec<Rect>,
 }
 
-const MAX_FORM_DEPTH: usize = 12;
+pub(crate) const MAX_FORM_DEPTH: usize = 12;
 
 pub(crate) fn collect_glyphs(
     doc: &Document,
@@ -60,21 +63,38 @@ pub(crate) fn collect_glyphs(
     depth: usize,
     out: &mut Vec<TextGlyph>,
 ) {
+    let mut found = Vec::new();
+    collect_with_fonts(doc, content, resources, ctm, depth, &mut found);
+    out.extend(found.into_iter().map(|(g, _)| g));
+}
+
+/// All glyphs drawn by a content stream and its form XObjects, in drawing order.
+pub(crate) fn collect_with_fonts(
+    doc: &Document,
+    content: &[u8],
+    resources: &Dictionary,
+    ctm: Matrix,
+    depth: usize,
+    out: &mut Vec<(TextGlyph, Rc<FontInfo>)>,
+) {
     let Ok(parsed) = Content::decode(content) else {
         return;
     };
     for ev in analyze(doc, &parsed.operations, resources, ctm) {
         match ev.kind {
-            EventKind::Text { glyphs, .. } => out.extend(glyphs.into_iter().map(|g| TextGlyph {
-                text: g.text,
-                bbox: g.bbox,
-                size: g.size,
+            EventKind::Text { glyphs, font, .. } => out.extend(glyphs.into_iter().map(|g| {
+                let glyph = TextGlyph {
+                    text: g.text,
+                    bbox: g.bbox,
+                    size: g.size,
+                };
+                (glyph, font.clone())
             })),
             EventKind::XObject { name, ctm } if depth < MAX_FORM_DEPTH => {
                 if let Some(x) = lookup_xobject(doc, resources, &name).filter(|x| x.is_form()) {
                     let res = x.resources(doc, resources);
                     let m = x.matrix(doc).then(&ctm);
-                    collect_glyphs(doc, &stream_data(x.stream), &res, m, depth + 1, out);
+                    collect_with_fonts(doc, &stream_data(x.stream), &res, m, depth + 1, out);
                 }
             }
             _ => {}

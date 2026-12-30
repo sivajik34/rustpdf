@@ -177,3 +177,71 @@ fn nothing_to_redact_is_a_no_op() {
         .unwrap();
     assert_eq!(r, Default::default());
 }
+
+/// Resources that are inherited from the page tree, or shared with a page that
+/// does not draw them, must not keep the original image and form XObject alive.
+#[test]
+fn shared_resources_do_not_keep_redacted_content() {
+    for inherit in [true, false] {
+        let mut doc = open(&sample_form_pdf());
+        doc.insert_blank_page(2, 612.0, 792.0).unwrap();
+        let lo = doc.as_lopdf_mut();
+        let pages = lo.get_pages();
+        let first = lo.get_dictionary_mut(pages[&1]).unwrap();
+        let resources = first.remove(b"Resources").unwrap();
+        let resources = lo.add_object(resources);
+        let holders = if inherit {
+            let parent = lo.get_dictionary(pages[&1]).unwrap().get(b"Parent");
+            let parent = parent.unwrap().as_reference().unwrap();
+            lo.get_dictionary_mut(pages[&2])
+                .unwrap()
+                .remove(b"Resources");
+            vec![parent]
+        } else {
+            vec![pages[&1], pages[&2]]
+        };
+        for id in holders {
+            lo.get_dictionary_mut(id)
+                .unwrap()
+                .set("Resources", resources);
+        }
+        let mut doc = open(&doc.to_bytes().unwrap());
+        assert!(doc.page_text(1).unwrap().contains("Falcon"));
+
+        let everything = Rect::new(0.0, 0.0, 612.0, 792.0);
+        doc.redact(
+            &[Redaction::new(1, everything)],
+            &RedactionOptions::default(),
+        )
+        .unwrap();
+        let bytes = all_decoded_bytes(&doc.to_bytes().unwrap());
+        for secret in ["Falcon", "SECRETIMAGE", "John Smith"] {
+            assert!(!contains(&bytes, secret.as_bytes()), "{inherit} {secret}");
+        }
+    }
+}
+
+/// Content that another page still draws stays there.
+#[test]
+fn redaction_leaves_other_pages_alone() {
+    let mut doc = open(&sample_form_pdf());
+    let copy = doc.as_lopdf().get_pages()[&1];
+    doc.insert_blank_page(2, 612.0, 792.0).unwrap();
+    let lo = doc.as_lopdf_mut();
+    let second = lo.get_pages()[&2];
+    for key in ["Contents", "Resources"] {
+        let value = lo.get_dictionary(copy).unwrap().get(key.as_bytes());
+        let value = value.unwrap().clone();
+        lo.get_dictionary_mut(second).unwrap().set(key, value);
+    }
+    let everything = Rect::new(0.0, 0.0, 612.0, 792.0);
+    doc.redact(
+        &[Redaction::new(1, everything)],
+        &RedactionOptions::default(),
+    )
+    .unwrap();
+    let doc = reload(&mut doc);
+    assert_eq!(doc.page_text(1).unwrap(), "");
+    assert!(doc.page_text(2).unwrap().contains("Falcon"));
+    assert_eq!(doc.page_images(2).unwrap().len(), 1);
+}

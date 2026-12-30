@@ -9,6 +9,10 @@
 //! | Find and extract text | [`PdfDocument::find_text`], [`PdfDocument::page_text`] |
 //! | Permanently redact | [`PdfDocument::redact`], [`PdfDocument::redact_text`] |
 //! | Merge, split, reorder, rotate | [`PdfDocument::merge`], [`PdfDocument::split`], [`PdfDocument::extract_pages`], ... |
+//! | Replace text | [`PdfDocument::replace_text`] |
+//! | Images | [`PdfDocument::from_images`], [`PdfDocument::draw_image`], [`PdfDocument::page_images`] |
+//! | Attachments | [`PdfDocument::attachments`], [`PdfDocument::add_attachment`] |
+//! | Smaller files | [`PdfDocument::to_bytes_optimized`] |
 //! | Watermarks, headers, page numbers | [`PdfDocument::stamp_text`], [`PdfDocument::stamp_all_pages`] |
 //! | Bookmarks and metadata | [`PdfDocument::bookmarks`], [`PdfDocument::set_bookmarks`], [`PdfDocument::set_metadata`] |
 //! | Password protection | [`PdfDocument::save_encrypted`] |
@@ -31,6 +35,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+mod attachments;
 mod content;
 mod document;
 mod embed;
@@ -43,13 +48,18 @@ mod geometry;
 mod image;
 mod metadata;
 mod objects;
+mod optimize;
 mod outline;
 mod pages;
+mod picture;
 mod redact;
+mod release;
+mod replace;
 pub mod sign;
 mod stamp;
 mod text;
 
+pub use attachments::Attachment;
 pub use document::PdfDocument;
 pub use embed::Font;
 pub use encrypt::EncryptOptions;
@@ -57,8 +67,11 @@ pub use error::{Error, FieldKindName, Result};
 pub use forms::{Field, FieldKind, FieldValue};
 pub use geometry::{Matrix, Rect};
 pub use metadata::Metadata;
+pub use optimize::{ImageQuality, OptimizeOptions};
 pub use outline::Bookmark;
+pub use picture::{ExtractedImage, Image, ImageFormat};
 pub use redact::{Redaction, RedactionOptions, RedactionReport};
+pub use replace::ReplaceReport;
 pub use stamp::{StampPosition, TextStamp};
 pub use text::{SearchOptions, TextGlyph, TextMatch};
 

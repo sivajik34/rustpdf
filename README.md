@@ -9,9 +9,13 @@ Rust already has a solid low-level PDF object library ([`lopdf`](https://crates.
 - 🧱 **Flattening**: bake field appearances into the page content and remove the fields
 - ⬛ **True redaction**: glyphs, images and annotations are *removed* from the file, not just covered
 - 🔎 **Text search and extraction** with glyph-level positions
+- 🔁 **Text replacement** in place, in the original font where possible
 - 📚 **Merge, split, extract, reorder, delete, rotate** pages, with form fields carried along
 - 🔖 **Bookmarks and metadata**: read, replace, and keep bookmarks when merging and splitting
 - 💧 **Stamps**: watermarks, headers, footers and page numbers
+- 🖼️ **Images**: turn JPEG and PNG files into a PDF, place them on pages, extract them
+- 📎 **Attachments**: add, read and remove embedded files
+- 🗜️ **Compression**: lossless by default, optionally shrinking images
 - 🔒 **Encryption**: password-protect output with AES-256 and set permissions
 - ✍️ **PAdES signatures** (`ETSI.CAdES.detached`): baseline B-B, B-T with your timestamp authority, visible or invisible, certification (DocMDP), multiple signatures via incremental updates
 - ✅ **Signature integrity checks**, cross-tested against OpenSSL's CMS implementation
@@ -29,15 +33,19 @@ rustpdf redact filled.pdf "123-45-6789" -o safe.pdf
 rustpdf merge  safe.pdf terms.pdf -o pack.pdf
 rustpdf stamp  pack.pdf "Page {page} of {pages}" --at bottom -o numbered.pdf
 RUSTPDF_NEW_PASSWORD=... rustpdf encrypt numbered.pdf -o protected.pdf
+
+rustpdf replace     offer.pdf "2025" "2026" -o new.pdf
+rustpdf from-images scan1.jpg scan2.png -o scans.pdf
+rustpdf compress    scans.pdf -o small.pdf
 ```
 
-`rustpdf help` lists all commands: `info`, `text`, `fill`, `flatten`, `redact`, `merge`, `split`, `pages`, `rotate`, `stamp`, `encrypt`, `decrypt`, `sign` and `verify`.
+`rustpdf help` lists all commands: `info`, `text`, `fill`, `flatten`, `redact`, `merge`, `split`, `pages`, `rotate`, `crop`, `stamp`, `replace`, `from-images`, `add-image`, `images`, `attach`, `attachments`, `compress`, `encrypt`, `decrypt`, `sign` and `verify`.
 
 ## Library
 
 ```toml
 [dependencies]
-rustpdf = "0.3"
+rustpdf = "0.4"
 ```
 
 ## Quick tour
@@ -122,10 +130,11 @@ What redaction does:
 - **Form XObjects**: their text is redacted recursively, on a private copy, so other pages sharing the XObject are not touched.
 - **Images**: the pixels inside an area are blanked, in the image and in its masks. This works for uncompressed, Flate, LZW, run-length, and gray or RGB JPEG images (JPEGs are re-encoded at quality 92). Images in other formats (CMYK JPEG, JPEG 2000, CCITT, JBIG2) and inline images are removed whole. Set `remove_whole_images: true` to always remove the whole image.
 - **Annotations**: annotations that overlap an area are removed. That includes form widgets, together with their field values and popups.
+- **Hidden copies**: text copies for screen readers (`/ActualText`, `/Alt`, `/E`) are removed from the changed page.
 - **Leftover objects**: replaced objects are pruned, and saving always rewrites the whole file. Earlier incremental revisions holding the original content are not carried over.
 - **Cover box**: an opaque box (configurable, or none) is painted over each area.
 
-Call `remove_metadata()` as well if titles or keywords could repeat redacted text. Bookmarks (see `bookmarks()` and `set_bookmarks()`), embedded files and vector paths are not modified, so review those for sensitive content separately.
+Call `remove_metadata()` as well if titles or keywords could repeat redacted text. Bookmarks (see `bookmarks()` and `set_bookmarks()`), embedded files (see `attachments()` and `remove_attachments()`) and vector paths are not modified, so review those for sensitive content separately.
 
 ## Pages
 
@@ -138,9 +147,39 @@ let mut doc = merged;
 doc.delete_pages(&[5])?;
 doc.reorder_pages(&[3, 1, 2, 4])?;
 doc.rotate_pages(&[1], 90)?;
+doc.insert_blank_page(1, 595.0, 842.0)?;                       // A4, in points
+doc.set_crop_box(&[2], Rect::new(50.0, 50.0, 545.0, 792.0))?;  // hides the margins, does not remove them
 ```
 
-Merging carries form fields along. Top-level fields whose names collide are renamed (`name` → `name_2`) so they keep independent values. Bookmarks of appended documents are added after the existing ones. Removing a page also removes its bookmarks and the fields whose widgets were on it, and links to removed pages become null.
+Merging carries form fields and attachments along. Top-level fields whose names collide are renamed (`name` → `name_2`) so they keep independent values. Bookmarks of appended documents are added after the existing ones. Removing a page also removes its bookmarks and the fields whose widgets were on it, and links to removed pages become null.
+
+## Replacing text
+
+```rust
+let report = doc.replace_text("Old Company Ltd", "New Company Ltd", &SearchOptions::default())?;
+println!("{} replaced, {} in a substitute font", report.replaced, report.substituted);
+```
+
+The new text keeps the position, size and colour of the old, and its font if that has all needed characters. Many PDFs embed only the characters they use; then Helvetica or the fallback font steps in. PDFs have no paragraphs, so lines are not wrapped again and a much longer text can run into its neighbour. To remove confidential text, use redaction.
+
+## Images, attachments and file size
+
+```rust
+use rustpdf::{Attachment, Image, ImageQuality, OptimizeOptions};
+
+let mut doc = PdfDocument::from_images(&[Image::open("scan.jpg")?, Image::open("scan.png")?], 300.0)?;
+doc.draw_image(&[1], &Image::open("logo.png")?, Rect::from_xywh(50.0, 750.0, 120.0, 50.0))?;
+for image in doc.page_images(1)? {
+    println!("{}x{} {:?}", image.width, image.height, image.format);
+}
+
+doc.add_attachment(&Attachment::new("data.csv", std::fs::read("data.csv")?))?;
+
+let lossless = doc.to_bytes_optimized(&OptimizeOptions::default())?;
+let smaller = doc.to_bytes_optimized(&OptimizeOptions { images: Some(ImageQuality::default()) })?; // 150 dpi
+```
+
+JPEG files are embedded unchanged. Attachment names come from the document, so do not use them as file paths without checking.
 
 ## Stamps, bookmarks and metadata
 
@@ -222,7 +261,8 @@ The key and certificate in `tests/fixtures` are **for tests only**. They are pub
 | Feature | Default | Effect |
 |---|---|---|
 | `rsa-signer` | yes | Built-in RSA signer |
-| `jpeg` | yes | Redact parts of JPEG images; without it they are removed whole |
+| `jpeg` | yes | Redact parts of JPEG images (without it they are removed whole) and shrink images |
+| `png` | yes | Load PNG images and extract images as PNG |
 
 ## Limitations and roadmap
 

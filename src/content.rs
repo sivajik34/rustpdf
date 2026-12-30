@@ -34,6 +34,9 @@ pub(crate) enum EventKind {
         glyphs: Vec<Glyph>,
         font_size: f64,
         h_scale: f64,
+        font: Rc<FontInfo>,
+        /// Resource name of the font.
+        font_name: Vec<u8>,
     },
     XObject {
         name: Vec<u8>,
@@ -59,6 +62,7 @@ struct GState {
     h_scale: f64,
     leading: f64,
     font: Option<Rc<FontInfo>>,
+    font_name: Vec<u8>,
     font_size: f64,
     rise: f64,
 }
@@ -83,6 +87,7 @@ pub(crate) fn analyze(
         h_scale: 1.0,
         leading: 0.0,
         font: None,
+        font_name: Vec::new(),
         font_size: 0.0,
         rise: 0.0,
     };
@@ -128,6 +133,7 @@ pub(crate) fn analyze(
                         )
                     });
                     gs.font = Some(info.clone());
+                    gs.font_name = name.clone();
                 }
             }
             "Td" | "TD" => {
@@ -178,6 +184,8 @@ pub(crate) fn analyze(
                         glyphs,
                         font_size: gs.font_size,
                         h_scale: gs.h_scale,
+                        font,
+                        font_name: gs.font_name.clone(),
                     },
                 });
             }
