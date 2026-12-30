@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Ready-made downloads of the command-line tool for Windows, macOS and Linux.
+
 ## 0.5.0 - 2026-12-30
 
 Every feature now runs over a large set of real PDFs, which uncovered the following.

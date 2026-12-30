@@ -12,10 +12,9 @@ A black box drawn over text hides nothing: the text is still in the file, one co
 
 ## Try it
 
-With a [Rust toolchain](https://rustup.rs) installed:
+Download the program for Windows, macOS or Linux from the [releases page](https://github.com/sivajik34/rustpdf/releases) and unpack it; it needs nothing else. The programs are not signed, so Windows and macOS may ask you to confirm that you want to run them. Or, with a [Rust toolchain](https://rustup.rs), run `cargo install rustpdf`.
 
 ```sh
-cargo install rustpdf
 rustpdf redact record.pdf "123-45-6789" "Jane Example" -o safe.pdf
 ```
 
@@ -293,7 +292,7 @@ The key and certificate in `tests/fixtures` are **for tests only**. They are pub
 - **Encryption**: encrypted documents must be opened with a password (`open_with_password`). Output can be encrypted or signed, but not both.
 - **Partial image redaction**: CMYK JPEG, JPEG 2000, CCITT, JBIG2 and inline images touching a redaction area are removed whole.
 - **Algorithms**: the built-in signer is RSA only. ECDSA works through a custom `Signer`. Verification checks RSA signatures.
-- **Roadmap**: ready-made downloads of the command-line tool, repairing damaged files, shaping for Arabic, Indic and other complex scripts, PAdES B-LT/B-LTA, PKCS#12 loading, signing encrypted files.
+- **Roadmap**: repairing damaged files, shaping for Arabic, Indic and other complex scripts, PAdES B-LT/B-LTA, PKCS#12 loading, signing encrypted files.
 
 Contributions are welcome. Please run `cargo fmt`, `cargo clippy --all-targets` and `cargo test` before opening a PR.
 
