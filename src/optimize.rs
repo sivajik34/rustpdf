@@ -5,6 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use lopdf::{Object, ObjectId};
 
+use crate::content::Work;
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
 use crate::geometry::Matrix;
@@ -148,7 +149,9 @@ impl PdfDocument {
     fn shrink_images(&mut self, quality: ImageQuality) -> Result<()> {
         // The largest size each image is drawn at, in points.
         let mut drawn: HashMap<ObjectId, (f64, f64)> = HashMap::new();
+        let work = Work::new();
         for page in self.page_ids() {
+            work.start_page();
             let content = page_content(&self.doc, page)?;
             let resources = page_resources(&self.doc, page);
             visit_images(
@@ -157,6 +160,7 @@ impl PdfDocument {
                 &resources,
                 Matrix::IDENTITY,
                 0,
+                &work,
                 &mut |id, _, m| {
                     if let Some(id) = id {
                         let size = drawn.entry(id).or_default();
@@ -164,7 +168,7 @@ impl PdfDocument {
                         size.1 = size.1.max(m.c.hypot(m.d));
                     }
                 },
-            );
+            )?;
         }
         for (id, (w, h)) in drawn {
             let Ok(Object::Stream(image)) = self.doc.get_object(id) else {

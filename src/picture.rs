@@ -6,13 +6,13 @@ use std::path::Path;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
-use crate::content::{EventKind, analyze, image_bbox, lookup_xobject};
+use crate::content::{EventKind, Work, analyze, image_bbox, lookup_xobject};
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
 use crate::geometry::{Matrix, Rect};
 use crate::image::raster;
 use crate::objects::{
-    fmt_num, owned_subdict, page_content, page_resources, real, stream_data, unique_name,
+    fmt_num, form_content, owned_subdict, page_content, page_resources, real, unique_name,
     wrap_page_content,
 };
 use crate::text::MAX_FORM_DEPTH;
@@ -289,13 +289,14 @@ pub(crate) fn visit_images(
     resources: &Dictionary,
     ctm: Matrix,
     depth: usize,
+    work: &Work,
     f: &mut dyn FnMut(Option<ObjectId>, &Stream, Matrix),
-) {
+) -> Result<()> {
     let Ok(parsed) = Content::decode(content) else {
-        return;
+        return Ok(());
     };
     let ids = owned_subdict(doc, resources, b"XObject");
-    for ev in analyze(doc, &parsed.operations, resources, ctm) {
+    for ev in analyze(doc, &parsed.operations, resources, ctm, work) {
         let EventKind::XObject { name, ctm } = ev.kind else {
             continue;
         };
@@ -308,9 +309,10 @@ pub(crate) fn visit_images(
         } else if x.is_form() && depth < MAX_FORM_DEPTH {
             let res = x.resources(doc, resources);
             let m = x.matrix(doc).then(&ctm);
-            visit_images(doc, &stream_data(x.stream), &res, m, depth + 1, f);
+            visit_images(doc, &form_content(x.stream)?, &res, m, depth + 1, work, f)?;
         }
     }
+    work.check()
 }
 
 fn extract(doc: &Document, image: &Stream, ctm: &Matrix) -> Option<ExtractedImage> {
@@ -438,12 +440,13 @@ impl PdfDocument {
             &resources,
             Matrix::IDENTITY,
             0,
+            &Work::new(),
             &mut |id, stream, ctm| {
                 if id.is_none_or(|id| seen.insert(id)) {
                     out.extend(extract(&self.doc, stream, &ctm));
                 }
             },
-        );
+        )?;
         Ok(out)
     }
 

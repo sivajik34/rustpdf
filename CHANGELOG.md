@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 - 2026-12-31
 
+Update if you redact, check signatures or open files from people you do not know.
+
+### Security
+- **`covers_whole_document` could be true for a signed file with unsigned content** hidden next to the signature. It is now true only if everything except the signature itself is signed.
+- Small files made for the purpose could take all memory or run practically forever: content that expands enormously, forms that draw each other many times, name trees with loops and oversized font tables. These are now limited. Pages with more than 64 MiB of content, or that draw millions of objects, give an error instead of a partial result.
+
+### Fixed
+- **Search and redaction missed words** whose letters are spaced so widely that a gap looked like a space. Narrow gaps now match with and without a space.
+
+### Changed
+- Reading, searching, redacting and replacing text and extracting images are 2 to 3 times faster on pages with much text.
+
+### Added
 - Ready-made downloads of the command-line tool for Windows, macOS and Linux.
 
 ## 0.5.0 - 2026-12-30

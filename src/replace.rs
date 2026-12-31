@@ -5,13 +5,13 @@ use std::collections::{HashMap, HashSet};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
 
-use crate::content::{EventKind, analyze, lookup_xobject};
+use crate::content::{EventKind, Work, analyze, lookup_xobject};
 use crate::document::PdfDocument;
 use crate::embed::Encoder;
 use crate::error::{Error, Result};
 use crate::fonts::{FontInfo, encode_win_ansi};
 use crate::geometry::Matrix;
-use crate::objects::{owned_subdict, page_content, page_resources, stream_data, unique_name};
+use crate::objects::{form_content, owned_subdict, page_content, page_resources, unique_name};
 use crate::redact::{Edit, drop_undrawn, rewrite_text, strip_hidden_text, strip_structure_text};
 use crate::release::{drawn_xobjects, release};
 use crate::text::{MAX_FORM_DEPTH, SearchOptions, collect_glyphs, fold, search};
@@ -71,7 +71,10 @@ impl PdfDocument {
         let mut report = ReplaceReport::default();
         let mut substitute: Option<(ObjectId, Vec<u8>)> = None;
         let mut replaced = HashSet::new();
+        let work = Work::new();
+        let mut changed_pages = HashSet::new();
         for page_id in self.page_ids() {
+            work.start_page();
             let content = page_content(&self.doc, page_id)?;
             let resources = page_resources(&self.doc, page_id);
             let mut glyphs = Vec::new();
@@ -81,8 +84,10 @@ impl PdfDocument {
                 &resources,
                 Matrix::IDENTITY,
                 0,
+                &work,
                 &mut glyphs,
             );
+            work.check()?;
 
             let mut plan = Plan {
                 glyphs: HashMap::new(),
@@ -122,6 +127,7 @@ impl PdfDocument {
             plan.substitute = substitute.as_ref().map(|(id, b)| (*id, b.as_slice()));
 
             replaced.extend(drawn_xobjects(&self.doc, page_id));
+            work.start_page();
             let mut counter = 0;
             let changed = replace_content(
                 &mut self.doc,
@@ -131,6 +137,7 @@ impl PdfDocument {
                 &plan,
                 &mut counter,
                 0,
+                &work,
             )?;
             if let Some((content, resources)) = changed {
                 let mut stream = Stream::new(dictionary! {}, content);
@@ -139,10 +146,11 @@ impl PdfDocument {
                 let page = self.doc.get_dictionary_mut(page_id)?;
                 page.set("Contents", id);
                 page.set("Resources", resources);
-                strip_structure_text(&mut self.doc, page_id);
+                changed_pages.insert(page_id);
             }
         }
         if report.replaced > 0 {
+            strip_structure_text(&mut self.doc, &changed_pages);
             release(&mut self.doc, &replaced);
             self.doc.prune_objects();
         }
@@ -174,6 +182,7 @@ impl PdfDocument {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Apply the plan to one content stream. Visits glyphs in the same order as
 /// [`collect_glyphs`]. Returns the new content and resources if changed.
 fn replace_content(
@@ -184,12 +193,13 @@ fn replace_content(
     plan: &Plan<'_>,
     counter: &mut usize,
     depth: usize,
+    work: &Work,
 ) -> Result<Option<(Vec<u8>, Dictionary)>> {
     let Ok(parsed) = Content::decode(content) else {
         return Ok(None);
     };
     let ops = parsed.operations;
-    let events = analyze(doc, &ops, &resources, ctm);
+    let events = analyze(doc, &ops, &resources, ctm, work);
     let mut replace: HashMap<usize, Vec<Operation>> = HashMap::new();
     let mut font_name: Option<Vec<u8>> = None;
     let mut xobjects: Option<Dictionary> = None;
@@ -265,11 +275,11 @@ fn replace_content(
                 let Some(x) = lookup_xobject(doc, &resources, &name).filter(|x| x.is_form()) else {
                     continue;
                 };
-                let (data, mut dict) = (stream_data(x.stream), x.stream.dict.clone());
+                let (data, mut dict) = (form_content(x.stream)?, x.stream.dict.clone());
                 let res = x.resources(doc, &resources);
                 let m = x.matrix(doc).then(&ctm);
                 if let Some((content, res)) =
-                    replace_content(doc, &data, res, m, plan, counter, depth + 1)?
+                    replace_content(doc, &data, res, m, plan, counter, depth + 1, work)?
                 {
                     // A private copy: other pages may draw the same XObject.
                     for key in [&b"Filter"[..], b"DecodeParms", b"Length"] {

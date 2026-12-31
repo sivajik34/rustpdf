@@ -57,6 +57,29 @@ fn letter_spacing_is_not_a_gap() {
     assert_eq!(doc.page_text(1).unwrap(), "SECRET data");
 }
 
+/// A gap that may or may not be a space matches both ways. A clear one is a space.
+#[test]
+fn narrow_gaps_are_optional() {
+    let opts = SearchOptions::default();
+    let doc = page(
+        b"BT /F1 10 Tf 72 700 Td [(SEC)-180(RET)-300(data)] TJ ET",
+        dictionary! {},
+    );
+    for (needle, count) in [
+        ("SECRET", 1),
+        ("SEC RET", 1),
+        ("SECRET data", 1),
+        ("SECRETdata", 0),
+    ] {
+        assert_eq!(
+            doc.find_text(needle, &opts).unwrap().len(),
+            count,
+            "{needle}"
+        );
+    }
+    assert!(!redacted(doc, "SECRET").contains("SEC"));
+}
+
 #[test]
 fn look_alike_characters_match() {
     let font = dictionary! {

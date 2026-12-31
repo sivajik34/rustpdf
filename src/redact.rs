@@ -21,13 +21,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object, ObjectId, Stream, dictionary};
 
-use crate::content::{EventKind, Glyph, analyze, image_bbox, lookup_xobject};
+use crate::content::{EventKind, Glyph, Work, analyze, image_bbox, lookup_xobject};
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
 use crate::geometry::{Matrix, Rect};
 use crate::image::{ImageRedaction, add_image, redact_image};
 use crate::objects::{
-    as_dict, fmt_num, owned_subdict, page_content, page_resources, rect_of, stream_data,
+    as_dict, fmt_num, form_content, owned_subdict, page_content, page_resources, rect_of,
     unique_name,
 };
 use crate::release::{drawn_xobjects, release};
@@ -104,11 +104,24 @@ impl PdfDocument {
         let mut report = RedactionReport::default();
         let mut removed_widgets = HashSet::new();
         let mut replaced = HashSet::new();
+        let mut changed = HashSet::new();
+        let work = Work::new();
+        let pages = self.page_ids();
+        self.check_pages(&by_page.keys().copied().collect::<Vec<_>>())?;
         for (page, regions) in by_page {
-            let page_id = self.page_id(page)?;
+            let page_id = pages[page as usize - 1];
+            changed.insert(page_id);
             replaced.extend(drawn_xobjects(&self.doc, page_id));
-            self.redact_page(page_id, &regions, opts, &mut report, &mut removed_widgets)?;
+            self.redact_page(
+                page_id,
+                &regions,
+                opts,
+                &mut report,
+                &mut removed_widgets,
+                &work,
+            )?;
         }
+        strip_structure_text(&mut self.doc, &changed);
         if !removed_widgets.is_empty() {
             report.fields_removed = crate::forms::remove_widgets(&mut self.doc, &removed_widgets)?;
         }
@@ -155,7 +168,9 @@ impl PdfDocument {
         opts: &RedactionOptions,
         report: &mut RedactionReport,
         removed_widgets: &mut HashSet<ObjectId>,
+        work: &Work,
     ) -> Result<()> {
+        work.start_page();
         let content = page_content(&self.doc, page_id)?;
         let resources = page_resources(&self.doc, page_id);
         let (body, resources, _) = redact_content(
@@ -167,6 +182,7 @@ impl PdfDocument {
             opts,
             report,
             0,
+            work,
         )?;
 
         let mut out = Vec::with_capacity(body.len() + 64);
@@ -234,7 +250,6 @@ impl PdfDocument {
             }
         }
         report.annotations_removed += remove.len();
-        strip_structure_text(&mut self.doc, page_id);
 
         let page = self.doc.get_dictionary_mut(page_id)?;
         page.set("Contents", stream_id);
@@ -275,11 +290,13 @@ fn redact_content(
     opts: &RedactionOptions,
     report: &mut RedactionReport,
     depth: usize,
+    work: &Work,
 ) -> Result<(Vec<u8>, lopdf::Dictionary, bool)> {
     let parsed = Content::decode(content)
         .map_err(|e| Error::Malformed(format!("cannot parse content stream for redaction: {e}")))?;
     let ops = parsed.operations;
-    let events = analyze(doc, &ops, &resources, ctm);
+    let events = analyze(doc, &ops, &resources, ctm, work);
+    work.check()?;
 
     let mut replace: HashMap<usize, Vec<Operation>> = HashMap::new();
     let mut xobjects: Option<lopdf::Dictionary> = None;
@@ -348,7 +365,7 @@ fn redact_content(
                             .is_none_or(|b| regions.iter().any(|r| r.intersects(&b)));
                         if hit {
                             Action::Form {
-                                data: stream_data(x.stream),
+                                data: form_content(x.stream)?,
                                 dict: x.stream.dict.clone(),
                                 res: x.resources(doc, &resources),
                                 m,
@@ -387,8 +404,17 @@ fn redact_content(
                         res,
                         m,
                     } => {
-                        let (new_content, new_res, changed) =
-                            redact_content(doc, &data, res, m, regions, opts, report, depth + 1)?;
+                        let (new_content, new_res, changed) = redact_content(
+                            doc,
+                            &data,
+                            res,
+                            m,
+                            regions,
+                            opts,
+                            report,
+                            depth + 1,
+                            work,
+                        )?;
                         if changed {
                             dict.remove(b"Filter");
                             dict.remove(b"DecodeParms");
@@ -526,16 +552,16 @@ pub(crate) fn strip_hidden_text(
     }
 }
 
-/// Remove text copies from the structure elements of a changed page, and from
+/// Remove text copies from the structure elements of changed pages, and from
 /// those that do not say which page they belong to.
-pub(crate) fn strip_structure_text(doc: &mut Document, page_id: ObjectId) {
+pub(crate) fn strip_structure_text(doc: &mut Document, pages: &HashSet<ObjectId>) {
     for object in doc.objects.values_mut() {
         if let Object::Dictionary(d) = object
             && d.has(b"S")
             && d.has(b"P")
             && d.get(b"Pg")
                 .and_then(Object::as_reference)
-                .map_or(true, |p| p == page_id)
+                .map_or(true, |p| pages.contains(&p))
         {
             HIDDEN_TEXT.iter().for_each(|k| drop(d.remove(k)));
         }

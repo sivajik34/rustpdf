@@ -11,8 +11,8 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use crate::forms::{acroform, acroform_mut};
 use crate::objects::{
-    as_dict, get_dict, inherited_page_attr, owned_subdict, page_content, page_resources,
-    stream_data,
+    as_dict, form_content, get_dict, inherited_page_attr, owned_subdict, page_content,
+    page_resources,
 };
 use crate::redact::has_hidden_text;
 
@@ -65,7 +65,10 @@ pub(crate) fn drawn_xobjects(doc: &Document, page_id: ObjectId) -> HashSet<Objec
                 && is_form(&stream.dict)
             {
                 let own = get_dict(doc, &stream.dict, b"Resources");
-                todo.push((stream_data(stream), own.unwrap_or(&resources).clone()));
+                todo.push((
+                    form_content(stream).unwrap_or_default(),
+                    own.unwrap_or(&resources).clone(),
+                ));
             }
         }
     }
@@ -105,7 +108,7 @@ pub(crate) fn release(doc: &mut Document, replaced: &HashSet<ObjectId>) {
             && is_form(&s.dict)
             && !s.dict.has(b"Resources")
         {
-            shared.add(&stream_data(s));
+            shared.add(&form_content(s).unwrap_or_default());
         }
     }
 
@@ -125,7 +128,7 @@ pub(crate) fn release(doc: &mut Document, replaced: &HashSet<ObjectId>) {
             continue;
         }
         let readable = match object {
-            Object::Stream(s) => used.add(&stream_data(s)),
+            Object::Stream(s) => form_content(s).is_ok_and(|c| used.add(&c)),
             _ if pages.contains(id) => page_content(doc, *id).is_ok_and(|c| used.add(&c)),
             // Glyphs of a Type 3 font.
             _ => get_dict(doc, dict, b"CharProcs").is_none_or(|procs| {
@@ -133,7 +136,7 @@ pub(crate) fn release(doc: &mut Document, replaced: &HashSet<ObjectId>) {
                     p.as_reference()
                         .and_then(|id| doc.get_object(id))
                         .and_then(Object::as_stream)
-                        .is_ok_and(|s| used.add(&stream_data(s)))
+                        .is_ok_and(|s| form_content(s).is_ok_and(|c| used.add(&c)))
                 })
             }),
         };

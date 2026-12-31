@@ -78,6 +78,27 @@ fn detects_tampering() {
     assert!(!s.is_intact());
 }
 
+/// The signature is padded with zeros, which no digest covers. Replacing them
+/// with other entries must not go unnoticed.
+#[test]
+fn detects_content_hidden_next_to_the_signature() {
+    let mut signed = sign_pdf(&sample_form_pdf(), &signer(), &SignOptions::default()).unwrap();
+    let padding = [b'0'; 200];
+    let end = 1
+        + signed
+            .windows(201)
+            .rposition(|w| w[..200] == padding && w[200] == b'>')
+            .unwrap()
+        + 200;
+    let hidden = format!("{:<201}", "> /Location (Forged)");
+    signed[end - 201..end].copy_from_slice(hidden.as_bytes());
+
+    let s = &verify_signatures(&signed).unwrap()[0];
+    assert_eq!(s.location.as_deref(), Some("Forged"));
+    assert!(s.digest_valid);
+    assert!(!s.covers_whole_document);
+}
+
 #[test]
 fn multiple_signatures_stay_valid() {
     let once = sign_pdf(&sample_form_pdf(), &signer(), &SignOptions::default()).unwrap();

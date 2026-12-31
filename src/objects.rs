@@ -1,8 +1,8 @@
 //! Small helpers over `lopdf` objects.
 
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
+use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
-use crate::error::{Result, malformed};
+use crate::error::{Error, Result, malformed};
 use crate::geometry::Rect;
 
 /// Follow references (bounded, to survive reference cycles).
@@ -238,46 +238,64 @@ pub(crate) fn unique_name(dict: &Dictionary, prefix: &str) -> String {
         .expect("unbounded iterator")
 }
 
-/// Whether all of a page's content is in the file and can be decompressed.
-pub(crate) fn content_intact(doc: &Document, page_id: ObjectId) -> bool {
-    let Some(contents) = doc
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|p| p.get(b"Contents").ok())
-    else {
-        return true;
+/// Page content and forms larger than this are refused, because a small file
+/// can expand to any size.
+const MAX_CONTENT: usize = 64 << 20;
+
+/// The decoded content streams of a page.
+pub(crate) fn page_content(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>> {
+    Ok(checked_page_content(doc, page_id)?.0)
+}
+
+/// The decoded content streams of a page, and whether all of it is in the file
+/// and could be decompressed.
+pub(crate) fn checked_page_content(doc: &Document, page_id: ObjectId) -> Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    let mut intact = true;
+    let Ok(contents) = doc.get_dictionary(page_id)?.get(b"Contents") else {
+        return Ok((out, intact));
     };
     let items = match resolve(doc, contents) {
         Object::Array(a) => a.as_slice(),
         _ => std::slice::from_ref(contents),
     };
-    items.iter().all(|item| match resolve(doc, item) {
-        Object::Stream(s) => !s.dict.has(b"Filter") || s.decompressed_content().is_ok(),
-        _ => false,
-    })
+    for item in items {
+        let Object::Stream(s) = resolve(doc, item) else {
+            intact = false;
+            continue;
+        };
+        let (data, ok) = decode(s, MAX_CONTENT.saturating_sub(out.len()))?;
+        intact &= ok;
+        out.extend_from_slice(&data);
+        out.push(b'\n');
+    }
+    Ok((out, intact))
 }
 
-/// Return the raw content of a page (all content streams concatenated, decoded).
-pub(crate) fn page_content(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let contents = match doc.get_dictionary(page_id)?.get(b"Contents") {
-        Ok(o) => resolve(doc, o).clone(),
-        Err(_) => return Ok(out),
-    };
-    let items = match contents {
-        Object::Array(a) => a,
-        other => vec![other],
-    };
-    for item in items {
-        if let Object::Stream(s) = resolve(doc, &item) {
-            let data = s
-                .decompressed_content()
-                .unwrap_or_else(|_| s.content.clone());
-            out.extend_from_slice(&data);
-            out.push(b'\n');
+/// Decoded data of a stream and whether decoding worked; if not, the data is
+/// as stored. Fails if there is more than `limit`.
+fn decode(s: &lopdf::Stream, limit: usize) -> Result<(Vec<u8>, bool)> {
+    let too_large = || Error::Malformed("the content of a page is too large".into());
+    let (data, ok) = if s.dict.has(b"Filter") {
+        match s.decompressed_content_with_limit(limit) {
+            Ok(data) => (data, true),
+            Err(lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
+                return Err(too_large());
+            }
+            Err(_) => (s.content.clone(), false),
         }
+    } else {
+        (s.content.clone(), true)
+    };
+    if data.len() > limit {
+        return Err(too_large());
     }
-    Ok(out)
+    Ok((data, ok))
+}
+
+/// Decoded content of a form XObject or another stream with drawing operators.
+pub(crate) fn form_content(s: &lopdf::Stream) -> Result<Vec<u8>> {
+    Ok(decode(s, MAX_CONTENT)?.0)
 }
 
 /// Draw `under` below and `over` above a page's existing content, which is
@@ -309,10 +327,9 @@ pub(crate) fn wrap_page_content(
     Ok(())
 }
 
-/// Decoded content of a stream object.
+/// Decoded content of a stream object. Empty if it is unreasonably large.
 pub(crate) fn stream_data(s: &lopdf::Stream) -> Vec<u8> {
-    s.decompressed_content()
-        .unwrap_or_else(|_| s.content.clone())
+    form_content(s).unwrap_or_default()
 }
 
 pub(crate) fn hex_string(bytes: &[u8]) -> String {

@@ -367,7 +367,7 @@ fn palette(doc: &Document, space: &Object) -> Option<Vec<u8>> {
     let a = resolve(doc, space).as_array().ok()?;
     let table = match resolve(doc, a.get(3)?) {
         Object::String(s, _) => s.clone(),
-        Object::Stream(s) => s.get_plain_content().ok()?,
+        Object::Stream(s) => crate::objects::stream_data(s),
         _ => return None,
     };
     let base = a.get(1)?;

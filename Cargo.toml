@@ -1,6 +1,6 @@
 [package]
 name = "rustpdf"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Redact PDFs so the data is really gone. Fill and flatten forms, sign (PAdES), merge, split, compress and edit PDF text, in pure Rust. Library and command-line tool."

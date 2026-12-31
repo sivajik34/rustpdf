@@ -143,11 +143,13 @@ impl PdfDocument {
     }
 
     pub(crate) fn page_id(&self, page: u32) -> Result<ObjectId> {
-        let pages = self.doc.get_pages();
-        pages.get(&page).copied().ok_or(Error::PageOutOfRange {
-            page,
-            count: pages.len() as u32,
-        })
+        (page as usize)
+            .checked_sub(1)
+            .and_then(|i| self.doc.page_iter().nth(i))
+            .ok_or_else(|| Error::PageOutOfRange {
+                page,
+                count: self.page_count(),
+            })
     }
 
     pub(crate) fn page_ids(&self) -> Vec<ObjectId> {

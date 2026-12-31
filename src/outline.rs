@@ -64,12 +64,13 @@ fn items(doc: &Document, parent: ObjectId, seen: &mut HashSet<ObjectId>) -> Vec<
     out
 }
 
-/// Look a key up in a name tree.
+/// Look a key up in a name tree. Visits each node once.
 fn name_tree<'a>(
     doc: &'a Document,
     node: &'a Dictionary,
     key: &[u8],
     depth: usize,
+    seen: &mut HashSet<ObjectId>,
 ) -> Option<&'a Object> {
     if let Some(names) = get_array(doc, node, b"Names") {
         for pair in names.as_chunks::<2>().0 {
@@ -81,10 +82,11 @@ fn name_tree<'a>(
     if depth == 0 {
         return None;
     }
-    get_array(doc, node, b"Kids")?
-        .iter()
-        .filter_map(|k| as_dict(doc, k))
-        .find_map(|k| name_tree(doc, k, key, depth - 1))
+    get_array(doc, node, b"Kids")?.iter().find_map(|k| {
+        let new = k.as_reference().map_or(true, |id| seen.insert(id));
+        let kid = as_dict(doc, k).filter(|_| new)?;
+        name_tree(doc, kid, key, depth - 1, seen)
+    })
 }
 
 /// Resolve a destination (explicit or named) to its explicit array.
@@ -95,7 +97,7 @@ fn explicit_dest<'a>(doc: &'a Document, dest: &'a Object) -> Option<&'a Vec<Obje
         Object::Name(n) => get(doc, get_dict(doc, cat, b"Dests")?, n)?,
         Object::String(s, _) => {
             let tree = get_dict(doc, get_dict(doc, cat, b"Names")?, b"Dests")?;
-            name_tree(doc, tree, s, MAX_DEPTH)?
+            name_tree(doc, tree, s, MAX_DEPTH, &mut HashSet::new())?
         }
         _ => return None,
     };

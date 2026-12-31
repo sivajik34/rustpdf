@@ -2,10 +2,11 @@
 
 use std::collections::HashSet;
 
-use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
 use crate::document::PdfDocument;
 use crate::error::Result;
+use crate::image::MAX_DECODED;
 use crate::objects::{
     as_dict, catalog_id, decode_text_string, encode_text_string, get, get_array, get_dict,
     object_text, owned_subdict, resolve, text_string_obj,
@@ -39,7 +40,13 @@ pub(crate) type Entry = (Vec<u8>, Object);
 
 /// The entries of the document's embedded files name tree.
 pub(crate) fn entries(doc: &Document) -> Vec<Entry> {
-    fn walk(doc: &Document, node: &Dictionary, depth: usize, out: &mut Vec<Entry>) {
+    fn walk(
+        doc: &Document,
+        node: &Dictionary,
+        depth: usize,
+        seen: &mut HashSet<ObjectId>,
+        out: &mut Vec<Entry>,
+    ) {
         if let Some(names) = get_array(doc, node, b"Names") {
             for [key, value] in names.as_chunks::<2>().0 {
                 if let Object::String(key, _) = resolve(doc, key) {
@@ -49,8 +56,9 @@ pub(crate) fn entries(doc: &Document) -> Vec<Entry> {
         }
         if depth > 0 {
             for kid in get_array(doc, node, b"Kids").into_iter().flatten() {
-                if let Some(kid) = as_dict(doc, kid) {
-                    walk(doc, kid, depth - 1, out);
+                let new = kid.as_reference().map_or(true, |id| seen.insert(id));
+                if let Some(kid) = as_dict(doc, kid).filter(|_| new) {
+                    walk(doc, kid, depth - 1, seen, out);
                 }
             }
         }
@@ -62,7 +70,7 @@ pub(crate) fn entries(doc: &Document) -> Vec<Entry> {
         .and_then(|cat| get_dict(doc, cat, b"Names"))
         .and_then(|names| get_dict(doc, names, b"EmbeddedFiles"));
     if let Some(tree) = tree {
-        walk(doc, tree, 8, &mut out);
+        walk(doc, tree, 32, &mut HashSet::new(), &mut out);
     }
     out
 }
@@ -109,7 +117,8 @@ pub(crate) fn append_entries(doc: &mut Document, new: Vec<Entry>) -> Result<()> 
     set_entries(doc, all)
 }
 
-fn read(doc: &Document, key: &[u8], spec: &Object) -> Option<Attachment> {
+/// Read an attachment, taking its size from `budget`.
+fn read(doc: &Document, key: &[u8], spec: &Object, budget: &mut usize) -> Option<Attachment> {
     let spec = as_dict(doc, spec)?;
     let files = get_dict(doc, spec, b"EF")?;
     let Some(Object::Stream(file)) = get(doc, files, b"UF").or_else(|| get(doc, files, b"F"))
@@ -117,11 +126,17 @@ fn read(doc: &Document, key: &[u8], spec: &Object) -> Option<Attachment> {
         return None;
     };
     let text = |k: &[u8]| object_text(doc, spec.get(k).ok()?);
+    let data = if file.dict.has(b"Filter") {
+        file.decompressed_content_with_limit(*budget).ok()?
+    } else {
+        file.content.clone()
+    };
+    *budget = budget.checked_sub(data.len())?;
     Some(Attachment {
         name: text(b"UF")
             .or_else(|| text(b"F"))
             .unwrap_or_else(|| decode_text_string(key)),
-        data: file.get_plain_content().ok()?,
+        data,
         mime_type: file
             .dict
             .get(b"Subtype")
@@ -131,7 +146,7 @@ fn read(doc: &Document, key: &[u8], spec: &Object) -> Option<Attachment> {
     })
 }
 
-fn is_file_annotation(doc: &Document, id: lopdf::ObjectId) -> bool {
+fn is_file_annotation(doc: &Document, id: ObjectId) -> bool {
     doc.get_dictionary(id)
         .and_then(|d| d.get(b"Subtype"))
         .and_then(Object::as_name)
@@ -140,19 +155,21 @@ fn is_file_annotation(doc: &Document, id: lopdf::ObjectId) -> bool {
 
 impl PdfDocument {
     /// The files attached to the document, including those attached as a
-    /// comment on a page. Unreadable ones are left out.
+    /// comment on a page. Unreadable ones are left out, and so are those
+    /// that exceed 1 GiB in total.
     pub fn attachments(&self) -> Vec<Attachment> {
         let doc = &self.doc;
+        let mut budget = MAX_DECODED;
         let mut out: Vec<Attachment> = entries(doc)
             .iter()
-            .filter_map(|(key, spec)| read(doc, key, spec))
+            .filter_map(|(key, spec)| read(doc, key, spec, &mut budget))
             .collect();
         for page in self.page_ids() {
             for id in self.annotation_ids(page) {
                 if is_file_annotation(doc, id)
                     && let Ok(spec) = doc.get_dictionary(id).and_then(|d| d.get(b"FS"))
                 {
-                    out.extend(read(doc, b"attachment", spec));
+                    out.extend(read(doc, b"attachment", spec, &mut budget));
                 }
             }
         }
@@ -183,7 +200,8 @@ impl PdfDocument {
         let spec = self.doc.add_object(spec);
         let mut all = entries(&self.doc);
         all.retain(|(key, old)| {
-            read(&self.doc, key, old).is_none_or(|a| a.name != attachment.name)
+            read(&self.doc, key, old, &mut { MAX_DECODED })
+                .is_none_or(|a| a.name != attachment.name)
         });
         set_entries(&mut self.doc, all)?;
         let key = encode_text_string(&attachment.name);

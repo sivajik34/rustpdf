@@ -4,7 +4,9 @@
 //! and the code → Unicode mapping, which is what text search, redaction and
 //! form appearance generation need.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use lopdf::{Dictionary, Document, Object};
 
@@ -22,6 +24,17 @@ enum Codes {
     Ranges(Vec<(Vec<u8>, Vec<u8>)>),
 }
 
+/// What a code stands for.
+#[derive(Debug, Clone)]
+pub(crate) struct Known {
+    /// See [`FontInfo::width`].
+    pub width: f64,
+    /// See [`FontInfo::decode`].
+    pub text: Rc<str>,
+    /// See [`FontInfo::is_certain`].
+    pub certain: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct FontInfo {
     codes: Codes,
@@ -34,6 +47,8 @@ pub(crate) struct FontInfo {
     /// Text runs from top to bottom.
     pub vertical: bool,
     composite: bool,
+    /// What is known about codes that were looked up already.
+    known: RefCell<Vec<Option<Known>>>,
     widths: HashMap<u32, f64>,
     default_width: f64,
     /// Converts glyph-space widths to text space per unit of font size.
@@ -65,6 +80,7 @@ impl FontInfo {
             unicode_codes: false,
             vertical: false,
             composite: false,
+            known: RefCell::default(),
             names: HashMap::new(),
             guessed: HashSet::new(),
             widths,
@@ -83,6 +99,7 @@ impl FontInfo {
         FontInfo {
             codes: Codes::TwoBytes,
             composite: true,
+            known: RefCell::default(),
             widths,
             ascent,
             descent,
@@ -160,7 +177,7 @@ impl FontInfo {
         if let Some(ws) = get_array(doc, font, b"Widths") {
             for (i, w) in ws.iter().enumerate() {
                 if let Some(w) = num(resolve(doc, w)) {
-                    info.widths.insert(first + i as u32, w);
+                    info.widths.insert(first.saturating_add(i as u32), w);
                 }
             }
         }
@@ -220,13 +237,14 @@ impl FontInfo {
             if let Some(w) = get_array(doc, cid, b"W") {
                 let items: Vec<&Object> = w.iter().map(|o| resolve(doc, o)).collect();
                 let mut i = 0;
+                let mut budget = MAX_TABLE;
                 while i < items.len() {
                     let Some(c0) = num(items[i]) else { break };
                     match items.get(i + 1) {
                         Some(Object::Array(ws)) => {
                             for (k, w) in ws.iter().enumerate() {
                                 if let Some(w) = num(resolve(doc, w)) {
-                                    info.widths.insert(c0 as u32 + k as u32, w);
+                                    info.widths.insert((c0 as u32).saturating_add(k as u32), w);
                                 }
                             }
                             i += 2;
@@ -238,7 +256,7 @@ impl FontInfo {
                                 break;
                             };
                             let (c0, c1) = (c0 as u32, c1 as u32);
-                            if c1 >= c0 && c1 - c0 <= 65535 {
+                            if c1 >= c0 && c1 - c0 <= 65535 && room(&mut budget, c1 - c0) {
                                 for c in c0..=c1 {
                                     info.widths.insert(c, w);
                                 }
@@ -304,6 +322,7 @@ impl FontInfo {
         let toks = tokenize(data);
         let mut ranges = Vec::new();
         let mut cids = HashMap::new();
+        let mut budget = MAX_TABLE;
         let mut i = 0;
         while i < toks.len() {
             let Tok::Word(word) = &toks[i] else {
@@ -341,6 +360,7 @@ impl FontInfo {
                         if let Ok(cid) = cid.parse::<u32>()
                             && hi >= lo
                             && hi - lo <= 0xFFFF
+                            && room(&mut budget, hi - lo)
                         {
                             cids.extend((lo..=hi).map(|c| (c, cid.saturating_add(c - lo))));
                         }
@@ -406,6 +426,25 @@ impl FontInfo {
         }
     }
 
+    /// Width and text of a code. Remembers the result, as text repeats few codes.
+    /// Only for fonts that are completely loaded.
+    pub fn look_up(&self, code: u32) -> Known {
+        let find = || Known {
+            width: self.width(code),
+            text: self.decode(code).into(),
+            certain: self.is_certain(code),
+        };
+        let index = code as usize;
+        if index > 0xFFFF {
+            return find();
+        }
+        let mut known = self.known.borrow_mut();
+        if known.len() <= index {
+            known.resize(index + 1, None);
+        }
+        known[index].get_or_insert_with(find).clone()
+    }
+
     /// Advance width of a code, in text space per unit of font size.
     pub fn width(&self, code: u32) -> f64 {
         self.widths
@@ -445,7 +484,9 @@ impl FontInfo {
 
     /// Whether [`FontInfo::decode`] gives the right text for sure.
     pub fn is_certain(&self, code: u32) -> bool {
-        self.to_unicode.contains_key(&code) || !self.guessed.contains(&code)
+        self.guessed.is_empty()
+            || !self.guessed.contains(&code)
+            || self.to_unicode.contains_key(&code)
     }
 
     /// A code that shows `c`, if the font certainly has the glyph.
@@ -471,6 +512,16 @@ impl FontInfo {
             .sum::<f64>()
             * size
     }
+}
+
+/// The most entries that ranges in the tables of a font may expand to. A font
+/// has at most 65,536 glyphs.
+const MAX_TABLE: u32 = 1 << 18;
+
+fn room(budget: &mut u32, span: u32) -> bool {
+    let left = budget.checked_sub(span.saturating_add(1));
+    *budget = left.unwrap_or(*budget);
+    left.is_some()
 }
 
 fn in_range(code: &[u8], (lo, hi): &(Vec<u8>, Vec<u8>)) -> bool {
@@ -698,6 +749,7 @@ fn utf16be(b: &[u8]) -> Vec<u16> {
 pub(crate) fn parse_cmap(data: &[u8]) -> HashMap<u32, String> {
     let toks = tokenize(data);
     let mut map = HashMap::new();
+    let mut budget = MAX_TABLE;
     let mut i = 0;
     while i < toks.len() {
         match &toks[i] {
@@ -720,7 +772,8 @@ pub(crate) fn parse_cmap(data: &[u8]) -> HashMap<u32, String> {
                         break;
                     };
                     let (lo, hi) = (be_code(lo), be_code(hi));
-                    if hi < lo || hi - lo > 65535 {
+                    let list = toks[i + 2] == Tok::ArrOpen;
+                    if hi < lo || hi - lo > 65535 || !list && !room(&mut budget, hi - lo) {
                         i += 3;
                         continue;
                     }

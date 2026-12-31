@@ -93,7 +93,11 @@ pub fn verify_signatures(pdf: &[u8]) -> Result<Vec<SignatureInfo>> {
                 .checked_add(byte_range[3])
                 .is_some_and(|e| e <= pdf.len());
         if ranges_ok {
-            info.covers_whole_document = byte_range[2] + byte_range[3] == pdf.len();
+            // What is left out may only be the signature itself. Otherwise the
+            // gap could hold unsigned objects.
+            let gap = &pdf[byte_range[1]..byte_range[2]];
+            info.covers_whole_document =
+                byte_range[2] + byte_range[3] == pdf.len() && is_hex_string(gap, &contents);
             let signed: [&[u8]; 2] = [
                 &pdf[..byte_range[1]],
                 &pdf[byte_range[2]..byte_range[2] + byte_range[3]],
@@ -103,6 +107,30 @@ pub fn verify_signatures(pdf: &[u8]) -> Result<Vec<SignatureInfo>> {
         out.push(info);
     }
     Ok(out)
+}
+
+/// Whether `raw` is one hexadecimal string, with this value.
+fn is_hex_string(raw: &[u8], value: &[u8]) -> bool {
+    let Some(digits) = raw
+        .trim_ascii()
+        .strip_prefix(b"<")
+        .and_then(|r| r.strip_suffix(b">"))
+    else {
+        return false;
+    };
+    let digits: Vec<u8> = digits
+        .iter()
+        .filter(|b| !b.is_ascii_whitespace())
+        .copied()
+        .collect();
+    let nibble = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
+    digits.len() == 2 * value.len()
+        && digits
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(value)
+            .all(|([h, l], v)| nibble(*h) == Some(v >> 4) && nibble(*l) == Some(v & 15))
 }
 
 fn hash(oid: &str, parts: &[&[u8]]) -> Option<Vec<u8>> {

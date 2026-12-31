@@ -1,13 +1,15 @@
 //! A content-stream interpreter that tracks the graphics and text state and
 //! reports where every glyph, image and form XObject lands on the page.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use lopdf::content::Operation;
-use lopdf::{Dictionary, Document, Object};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 
+use crate::error::{Error, Result};
 use crate::fonts::FontInfo;
 use crate::geometry::{Matrix, Rect};
 use crate::objects::{as_dict, get_dict, num, resolve};
@@ -23,7 +25,7 @@ pub(crate) struct Glyph {
     pub bbox: Rect,
     /// Horizontal displacement in text space, including char/word spacing and scaling.
     pub advance: f64,
-    pub text: String,
+    pub text: Rc<str>,
     /// The font says which characters the glyph stands for.
     pub certain: bool,
     /// Approximate font size in user space (used for layout heuristics).
@@ -78,13 +80,77 @@ pub(crate) fn operand_nums(ops: &[Object]) -> Vec<f64> {
     ops.iter().map(|o| num(o).unwrap_or(0.0)).collect()
 }
 
+/// What is shared while working on one or more pages: loaded fonts, and a
+/// limit, because nested form XObjects can make a tiny file draw billions of
+/// glyphs.
+pub(crate) struct Work {
+    fonts: RefCell<HashMap<ObjectId, Rc<FontInfo>>>,
+    left: Cell<usize>,
+}
+
+impl Work {
+    /// Per page. An operation costs 1, a glyph 16 and drawing a form 200.
+    const LIMIT: usize = 16_000_000;
+
+    pub fn new() -> Self {
+        Work {
+            fonts: RefCell::default(),
+            left: Cell::new(Self::LIMIT),
+        }
+    }
+
+    pub fn start_page(&self) {
+        self.left.set(Self::LIMIT);
+    }
+
+    /// Whether the page draws too much; then only a part has been looked at.
+    pub fn exhausted(&self) -> bool {
+        self.left.get() == 0
+    }
+
+    pub fn check(&self) -> Result<()> {
+        if self.exhausted() {
+            return Err(Error::Malformed("a page draws too many objects".into()));
+        }
+        Ok(())
+    }
+
+    fn spend(&self, cost: usize) {
+        self.left.set(self.left.get().saturating_sub(cost));
+    }
+
+    /// Load a font from a resource dictionary, once if it is a separate object.
+    fn font(&self, doc: &Document, entry: Option<&Object>) -> Rc<FontInfo> {
+        let load = || {
+            let dict = entry.and_then(|f| as_dict(doc, f));
+            Rc::new(dict.map_or_else(FontInfo::helvetica, |d| FontInfo::load(doc, d)))
+        };
+        match entry {
+            Some(Object::Reference(id)) => {
+                if let Some(font) = self.fonts.borrow().get(id) {
+                    return font.clone();
+                }
+                let font = load();
+                self.fonts.borrow_mut().insert(*id, font.clone());
+                font
+            }
+            _ => load(),
+        }
+    }
+}
+
+/// Saved graphics states beyond this are not kept.
+const MAX_SAVED: usize = 4096;
+
 /// Analyse a sequence of operations drawn with `resources` under `ctm`.
 pub(crate) fn analyze(
     doc: &Document,
     ops: &[Operation],
     resources: &Dictionary,
     ctm: Matrix,
+    work: &Work,
 ) -> Vec<Event> {
+    work.spend(ops.len() + 200);
     let fonts_dict = get_dict(doc, resources, b"Font");
     let mut font_cache: HashMap<Vec<u8>, Rc<FontInfo>> = HashMap::new();
     let mut gs = GState {
@@ -103,10 +169,18 @@ pub(crate) fn analyze(
     let mut tlm = Matrix::IDENTITY;
     let mut events = Vec::new();
 
+    // How many states were not saved.
+    let mut unsaved = 0usize;
+
     for (index, op) in ops.iter().enumerate() {
+        if work.exhausted() {
+            break;
+        }
         let o = &op.operands;
         match op.operator.as_str() {
+            "q" if stack.len() >= MAX_SAVED => unsaved += 1,
             "q" => stack.push(gs.clone()),
+            "Q" if unsaved > 0 => unsaved -= 1,
             "Q" => {
                 if let Some(s) = stack.pop() {
                     gs = s;
@@ -131,13 +205,7 @@ pub(crate) fn analyze(
                 {
                     gs.font_size = size;
                     let info = font_cache.entry(name.clone()).or_insert_with(|| {
-                        let dict = fonts_dict
-                            .and_then(|f| f.get(name).ok())
-                            .and_then(|f| as_dict(doc, f));
-                        Rc::new(
-                            dict.map(|d| FontInfo::load(doc, d))
-                                .unwrap_or_else(FontInfo::helvetica),
-                        )
+                        work.font(doc, fonts_dict.and_then(|f| f.get(name).ok()))
                     });
                     gs.font = Some(info.clone());
                     gs.font_name = name.clone();
@@ -185,6 +253,7 @@ pub(crate) fn analyze(
                     .clone()
                     .unwrap_or_else(|| Rc::new(FontInfo::helvetica()));
                 let glyphs = show_text(&font, &gs, &mut tm, &elems);
+                work.spend(16 * glyphs.len());
                 events.push(Event {
                     op: index,
                     kind: EventKind::Text {
@@ -221,38 +290,53 @@ pub(crate) fn analyze(
 fn show_text(font: &FontInfo, gs: &GState, tm: &mut Matrix, elems: &[&Object]) -> Vec<Glyph> {
     let fs = gs.font_size;
     let th = if font.vertical { 1.0 } else { gs.h_scale };
-    let along = |distance: f64| {
-        if font.vertical {
-            Matrix::translate(0.0, distance)
-        } else {
-            Matrix::translate(distance, 0.0)
-        }
+    // Within one operator, only the position changes from glyph to glyph.
+    let m = tm.then(&gs.ctm);
+    let trm = Matrix::new(fs * th, 0.0, 0.0, fs, 0.0, gs.rise).then(&m);
+    let size = (fs * (m.a * m.d - m.b * m.c).abs().sqrt()).abs();
+    // One unit along the text, in user space.
+    let step = if font.vertical {
+        (m.c, m.d)
+    } else {
+        (m.a, m.b)
     };
-    let mut glyphs: Vec<Glyph> = Vec::new();
+    let length = step.0.hypot(step.1).max(1e-9);
+    let sign = if font.vertical { -1.0 } else { 1.0 };
+    let dir = (sign * step.0 / length, sign * step.1 / length);
+    let point = |at: f64| (m.e + at * step.0, m.f + at * step.1);
+
+    let count = elems.iter().map(|e| match e {
+        Object::String(bytes, _) => bytes.len(),
+        _ => 0,
+    });
+    let mut glyphs: Vec<Glyph> = Vec::with_capacity(count.sum());
+    // Distance from the start of the operator.
+    let mut at = 0.0;
     // Where the last glyph ends without the character spacing.
-    let mut bare_end = None;
+    let mut bare_end = 0.0;
     for (elem, obj) in elems.iter().enumerate() {
         match obj {
             Object::String(bytes, _) => {
                 for (code, range) in font.codes(bytes) {
-                    let w0 = font.width(code);
-                    let trm = Matrix::new(fs * th, 0.0, 0.0, fs, 0.0, gs.rise)
-                        .then(tm)
-                        .then(&gs.ctm);
+                    let known = font.look_up(code);
+                    let w0 = known.width;
                     // Vertical text is centred, and hangs below its origin.
                     let (dx, dy) = if font.vertical {
                         (-w0 / 2.0, -0.88)
                     } else {
                         (0.0, 0.0)
                     };
-                    let bbox = trm.apply_rect(&Rect::new(
+                    let mut bbox = trm.apply_rect(&Rect::new(
                         dx,
                         dy + font.descent,
                         dx + w0.max(0.1),
                         dy + font.ascent,
                     ));
-                    let m = tm.then(&gs.ctm);
-                    let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
+                    let (x, y) = (at * step.0, at * step.1);
+                    bbox.x0 += x;
+                    bbox.x1 += x;
+                    bbox.y0 += y;
+                    bbox.y1 += y;
                     let word_spacing = if range.len() == 1 && code == 32 {
                         gs.word_spacing
                     } else {
@@ -260,38 +344,39 @@ fn show_text(font: &FontInfo, gs: &GState, tm: &mut Matrix, elems: &[&Object]) -
                     };
                     let extent = if font.vertical { -fs } else { w0 * fs };
                     let advance = (extent + gs.char_spacing + word_spacing) * th;
-                    let point = |distance: f64| along(distance).then(&m).apply(0.0, 0.0);
-                    let start = point(0.0);
-                    let ahead = point(if font.vertical { -1.0 } else { 1.0 });
-                    let (x, y) = (ahead.0 - start.0, ahead.1 - start.1);
-                    let length = x.hypot(y).max(1e-9);
-                    bare_end = Some(point(extent * th));
+                    bare_end = at + extent * th;
                     glyphs.push(Glyph {
                         elem,
                         bytes: range,
                         bbox,
                         advance,
-                        text: font.decode(code),
-                        certain: font.is_certain(code),
-                        size: (fs * scale).abs(),
-                        start,
+                        text: known.text,
+                        certain: known.certain,
+                        size,
+                        start: point(at),
                         // Letter spacing is not a gap between words.
-                        end: point((extent + gs.char_spacing) * th),
-                        dir: (x / length, y / length),
+                        end: point(at + (extent + gs.char_spacing) * th),
+                        dir,
                     });
-                    *tm = along(advance).then(tm);
+                    at += advance;
                 }
             }
             other => {
                 if let Some(n) = num(other) {
-                    *tm = along(-n / 1000.0 * fs * th).then(tm);
+                    at -= n / 1000.0 * fs * th;
                 }
             }
         }
     }
-    if let (Some(last), Some(end)) = (glyphs.last_mut(), bare_end) {
-        last.end = end;
+    if let Some(last) = glyphs.last_mut() {
+        last.end = point(bare_end);
     }
+    let moved = if font.vertical {
+        Matrix::translate(0.0, at)
+    } else {
+        Matrix::translate(at, 0.0)
+    };
+    *tm = moved.then(tm);
     glyphs
 }
 
